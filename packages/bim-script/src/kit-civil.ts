@@ -9,6 +9,7 @@ import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import { levelOf } from "./levels";
 import { ScriptReadError, sliceHoldsAll } from "./slice";
 import { onWorking, sliceOf } from "./working";
+import { markSafetyZone, safetyZones, type MarkSafetyZoneSpec, type SafetyZoneSet, type SafetyZonesSpec } from "./kit-site-zones";
 
 /**
  * `civil`: site engineering, grading authoring, earthwork, hydrology,
@@ -450,7 +451,8 @@ export interface CivilSiteComplianceSpec {
 export interface CivilImportLandXmlSpec {
   readonly landXml: string;
   readonly level?: string;
-  readonly roles?: Readonly<Record<string, "existing" | "proposed" | "unassigned">>;
+  /** A surface's role by its name. Leave one out and its role is read from its name. */
+  readonly roles?: Readonly<Record<string, "existing" | "proposed">>;
 }
 
 export interface CivilFeatureLineVertexSpec {
@@ -1085,6 +1087,19 @@ function siteConstraintIn(rule: CivilSiteConstraint) {
 }
 
 export const civil = {
+  /**
+   * Site safety zones for a worker or equipment tracking system: every zone, space or slab marked with
+   * `site_safety.zone` (restricted, hazard, muster, level_boundary), with its outlines, its floor range from its levels,
+   * its time window and where it is in the saved survey system. Write them with
+   * `documents.exportModel(ctx, { format: "site-zones-geojson", zones })`.
+   */
+  safetyZones(ctx: ScriptContext, spec: SafetyZonesSpec = {}): SafetyZoneSet {
+    return safetyZones(ctx, spec);
+  },
+  /** Mark zones, spaces or slabs as site safety zones, with an optional time window. A different kind or window already stored is refused unless `replace: true`. */
+  markSafetyZone(ctx: ScriptContext, spec: MarkSafetyZoneSpec): readonly string[] {
+    return markSafetyZone(ctx, spec);
+  },
   /** Lay out straight RCP reaches at surveyed coordinates. Elevations use the model datum, bare lengths are mm. */
   layoutStorm(ctx: ScriptContext, spec: CivilStormLayoutSpec): void {
     assertKnownOptions(spec, STORM_LAYOUT_OPTIONS, "civil.layoutStorm");

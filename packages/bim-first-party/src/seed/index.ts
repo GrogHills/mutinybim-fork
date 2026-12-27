@@ -8,8 +8,10 @@ export { adoptShowcaseTemplate, buildShowcaseTemplate, copyOfShowcase, prepareSh
 export { SHOWCASE_MOVES, SHOWCASE_MOVES_DRIVE } from "./showcase-moves";
 export { SHOWCASE_YARD } from "./showcase-yard";
 export { SHOWCASE_CARRY } from "./showcase-carry";
+export { SHOWCASE_INSIDE } from "./showcase-see-inside";
 export { SHOWCASE_DIGGER } from "./showcase-digger";
 export { SHOWCASE_SERVICE } from "./showcase-service";
+export { SHOWCASE_LADDER } from "./showcase-ladder";
 export { RED_OXIDE_STEEL, WINTER_LIGHT, winterBlocks, winterPines, winterSite, winterSiteOffice, type WinterSiteBounds, type WinterSiteOptions } from "./winter-site";
 export { showcaseVehicleType } from "./showcase-site-vehicles";
 export { SHOWCASE_BIG_MOVERS } from "./showcase-big-movers";
@@ -20,6 +22,7 @@ export { RECORDED_HIDDEN_SERVICES, RECORDED_HIDDEN_SERVICES_NOT_CHECKED } from "
 export { starterOutlineOf, type StarterOutline } from "./starter-outline";
 export { RISER_TAKEOFF_SYSTEM } from "./showcase-duct-riser-takeoffs";
 export { RISK_REPORT_LEVEL, RISK_REPORT_MODEL_PLAN, RISK_REPORT_PLAN, RISK_REPORT_PLANT_DUCT, RISK_REPORT_QUESTIONS, RISK_REPORT_ROOMS, RISK_REPORT_SHADING, RISK_REPORT_SHEET } from "./showcase-risk-report";
+export { BUILDING_STARTER_BAYS, BUILDING_STARTER_CLEAR_HEIGHT_FT, BUILDING_STARTER_ORIGIN_FT, BUILDING_STARTER_PLAN, BUILDING_STARTER_PREFIX, BUILDING_STARTER_SCHEDULE, BUILDING_STARTER_SHEET, showcaseBuildingStarter } from "./showcase-building-starter";
 export { SHOWCASE_CLOSABLE_BRANCH } from "./branch-close-showcase";
 export { SHOWCASE_CANOPY_WALL, SHOWCASE_CEILING_LEVEL, SHOWCASE_FACADE_BRANCH, SHOWCASE_MERGED_CHILD_BRANCH, SHOWCASE_MERGED_PARENT_BRANCH, SHOWCASE_LEVELS_BRANCH, SHOWCASE_MEZZANINE_LEVEL, SHOWCASE_MEZZANINE_WALL, SHOWCASE_STOREFRONT_WALL, SHOWCASE_TRADE_BRANCH, SHOWCASE_UNIFIED_BRANCH } from "./branch-merge-into-showcase";
 export { SHOWCASE_CHECKS_BRANCH, SHOWCASE_CHECKS_PART, SHOWCASE_CHECKS_SHEET } from "./merge-checks-showcase";
@@ -29,6 +32,7 @@ export { SHOWCASE_STORED_BRANCH, SHOWCASE_STORED_MATERIAL, SHOWCASE_STORED_TYPE,
 export { FIXTURE_SYMBOLS_LAYER, FIXTURE_SYMBOLS_SHEET, FIXTURE_SYMBOLS_TABLE, FIXTURE_SYMBOLS_UNDERLAY, showcaseFixtureSymbolRows } from "./showcase-fixture-symbols";
 export { SCAN_SHOWCASE_CUT, SCAN_SHOWCASE_FILE, SCAN_SHOWCASE_LINK, SCAN_SHOWCASE_SHEET, showcaseScanCloud, syntheticScanLas, syntheticScanPoints } from "./showcase-scan";
 export { FIXTURE_TAGS_PLAN, FIXTURE_TAGS_SCHEDULE, FIXTURE_TAGS_SHEET, FIXTURE_TAGS_TABLE, showcaseFixtureScheduleRows, showcaseFixtureTagRows } from "./showcase-fixture-tags";
+export { PIPE_GRADE_IN_PER_FT, PIPE_GRADE_PIECES, PIPE_GRADE_SHEET, pipeGradeInverts } from "./showcase-pipe-grade";
 export { LINKED_ROOMS_SHOWCASE_PLACEMENT, LINKED_ROOMS_SHOWCASE_SHEET, LINKED_ROOMS_SHOWCASE_SOURCE } from "./showcase-linked-rooms";
 export { LINKED_ROOFS_SHOWCASE_SOURCE, LOCAL_LINKED_OBJECTS_SHEET, showcaseLocalLinkedObjectRows } from "./showcase-local-linked-objects";
 export { IFC_CHOSEN_SAMPLES, IFC_CHOSEN_SHOWCASE_SHEET, IFC_CHOSEN_SHOWCASE_TABLE, showcaseIfcChosenRows } from "./showcase-ifc-chosen";

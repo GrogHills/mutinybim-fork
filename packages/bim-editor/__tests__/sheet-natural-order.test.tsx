@@ -5,7 +5,7 @@ import { comparisonSheets } from '../src/editor/branches/pinned-comparison'
 import { drawingChoices } from '../src/editor/questions/drawing-refs'
 import { TooltipProvider } from '../src/ui/tooltip'
 import { ViewsSheetsPanel } from '../src/editor/views-sheets/ViewsSheetsPanel'
-import type { OpenItem } from '../src/editor/views-sheets/types'
+import { useSheetPager } from '../src/editor/views-sheets/SheetPager'
 
 function run(model: ModelState, cmd: Command): ModelState {
   const res = withUpgradePolicy(() => true, () => executeCommand(model, cmd))
@@ -18,10 +18,10 @@ function modelWithLevel(): ModelState {
   return run(empty, { type: 'create_level', levelId: 'lvl-1', name: 'L1', elevationMm: 0 })
 }
 
-function panel(model: ModelState, onRequest = jest.fn(), canEdit = true, open: OpenItem = { kind: 'model', mode: '3d' }, onOpen: (next: OpenItem) => void = jest.fn()) {
+function panel(model: ModelState, onRequest = jest.fn(), canEdit = true) {
   return (
     <TooltipProvider>
-      <ViewsSheetsPanel model={model} canEdit={canEdit} blockedReason={canEdit ? '' : 'Read only'} open={open} onOpen={onOpen} onRequest={onRequest} onRenameView={jest.fn()} />
+      <ViewsSheetsPanel model={model} canEdit={canEdit} blockedReason={canEdit ? '' : 'Read only'} open={{ kind: 'model', mode: '3d' }} onOpen={jest.fn()} onRequest={onRequest} onRenameView={jest.fn()} />
     </TooltipProvider>
   )
 }
@@ -129,9 +129,14 @@ describe('Sheet browser order', () => {
     const order = ['A-101', 'M-101', 'A-102']
     const m = withPages(modelWithLevel(), order)
     expect(setOrder(documentIndex(m).sheets).map((s) => s.number)).toEqual(order)
-    const onOpen = jest.fn()
-    render(panel(m, jest.fn(), true, { kind: 'sheet', id: 'A-101' }, onOpen))
+    render(panel(m))
     expect(rowNumbers()).toEqual(order)
+    const onOpen = jest.fn()
+    const { sheets } = documentIndex(m)
+    function Pager() {
+      return useSheetPager(sheets, sheets.find((s) => s.number === 'A-101') ?? null, onOpen)?.controls ?? null
+    }
+    render(<TooltipProvider><Pager /></TooltipProvider>)
     expect(screen.getByRole('button', { name: 'Previous sheet' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Next sheet' }))
     expect(onOpen).toHaveBeenCalledWith({ kind: 'sheet', id: 'M-101' })

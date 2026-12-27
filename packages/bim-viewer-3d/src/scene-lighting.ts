@@ -1,12 +1,14 @@
 import * as THREE from "three";
 import { isMesh } from "./scene-objects";
 import { VIEW_LIGHT_ENVIRONMENTS, type Lamp, type PhotometricDistribution } from "@permitzip/bim-kernel";
-import { Eyes, FLICKER_GROUPS, flickerGroup } from "./walk-light";
+import { Eyes, EYES_OPEN, FLICKER_GROUPS, flickerGroup } from "./walk-light";
 import { openUnder, toneCurve } from "./tone-curve";
 import { MM, kernelToScene } from "./coords";
 import { luminance } from "./adaptive-ink";
 import { buildMoodEnvironment, disposeEnvironmentTexture, environmentLight } from "./procedural-textures";
-import { LAMP_DECAY, LampGrid, lampHeadroom, lampReachM, roomLight, type RoomLamp } from "./room-lamps";
+import { LAMP_DECAY, LampGrid, LampsNear, lampHeadroom, lampReachM, type RoomLamp } from "./room-lamps";
+import { brighter, type RoomsLit } from "./room-light";
+import { lampWhiteness, usedToLamps } from "./lamp-white";
 import { buildIesSpotTexture, buildIesSpotTexture2d } from "./ies-cookie";
 
 /**
@@ -77,6 +79,8 @@ export interface ScenePresetConfig {
   readonly fog?: SceneFog;
   /** Lamps light the whole room they hang in: they reach the floor however high they are, and the room gives some of their light back. */
   readonly lightsRooms?: boolean;
+  /** The camera is in a room. For someone walking, the open sky over them (`setOpenSky`) says so instead. */
+  readonly indoors?: boolean;
 }
 
 export const SCENE_LIGHTING_PRESETS: Readonly<Record<SceneLightingPreset, ScenePresetConfig>> = {
@@ -225,6 +229,8 @@ interface PrecomputedSpotCandidate {
   readonly isExterior: boolean;
   readonly effectiveLumens: number;
   readonly colorHex: number;
+  /** How far its color passes for white (`lampWhiteness`). */
+  readonly whiteness: number;
   readonly intensity: number;
   readonly distanceM: number;
   readonly beamAngleDeg: number;
@@ -331,9 +337,8 @@ const FROM_FLOOR = 0.8;
 /** The share of the surroundings' light that goes into that, deep indoors. The rest stays, so metal and glass still mirror something. */
 const SURROUNDINGS_IN = 0.6;
 
-function brighter(color: THREE.Color, than: THREE.Color): void {
-  color.setRGB(Math.max(color.r, than.r), Math.max(color.g, than.g), Math.max(color.b, than.b));
-}
+/** Eyes see less color in the dark: in the deepest they get used to this much less of a lamp's, so a dark mood keeps its glow. */
+const DARK_KEEPS = 0.5;
 
 /** Ceiling lamps nearer each other than this on one storey share their light out. */
 const CROWDED_MM = 3200;
@@ -375,6 +380,12 @@ function prepareActiveEmitters(
   const tmpPos = new THREE.Vector3();
   const tmpDir = new THREE.Vector3();
   const spotCandidates: PrecomputedSpotCandidate[] = [];
+  const whitenesses = new Map<number, number>();
+  const whitenessOf = (colorHex: number): number => {
+    const known = whitenesses.get(colorHex) ?? lampWhiteness(colorHex);
+    whitenesses.set(colorHex, known);
+    return known;
+  };
   const indoors = new LampGrid<SceneLightEmitter>(CROWDED_MM);
   for (const { emitter } of illuminating) if (!isOutdoors(emitter)) indoors.add(emitter.positionMm[0], emitter.positionMm[1], emitter);
 
@@ -476,6 +487,7 @@ function prepareActiveEmitters(
       isExterior,
       effectiveLumens: item.effectiveLumens,
       colorHex: em.colorHex,
+      whiteness: whitenessOf(em.colorHex),
       intensity,
       distanceM,
       beamAngleDeg: em.beamAngleDeg,
@@ -501,6 +513,13 @@ interface DullLamps {
   readonly material: THREE.Material;
 }
 
+/** What a lamp's face looks like at full light, kept with its material. */
+interface LensLight {
+  readonly group: number;
+  readonly color: THREE.Color;
+  readonly whiteness: number;
+}
+
 /** The faces of the lamps. One that is off has a face too, over a body that may glow by itself. */
 function buildDiffuserMeshes(root: THREE.Group, active: readonly ActiveEmitterItem[], dull?: DullLamps): readonly THREE.MeshBasicMaterial[] {
   const roundGeo = new THREE.CircleGeometry(0.5, 20);
@@ -519,7 +538,7 @@ function buildDiffuserMeshes(root: THREE.Group, active: readonly ActiveEmitterIt
         side: THREE.DoubleSide,
         toneMapped: true,
       });
-      if (group >= 0) mat.userData.flicker = { group, color: col.clone() };
+      if (group >= 0) mat.userData.flicker = { group, color: col.clone(), whiteness: lampWhiteness(colorHex) } satisfies LensLight;
       diffuserMatCache.set(key, mat);
     }
     return mat;
@@ -746,6 +765,12 @@ export function computeSpotTextureBudget(opts: {
   return { maxSpotShadows, maxIesSpotMaps };
 }
 
+function lampsIndoors(lamps: readonly PrecomputedSpotCandidate[]): LampGrid<RoomLamp> {
+  const grid = new LampGrid<RoomLamp>(ROOM_CELL_M);
+  for (const lamp of lamps) if (!lamp.isExterior) grid.add(lamp.pos[0], lamp.pos[2], lamp);
+  return grid;
+}
+
 export class SceneLightingController {
   private preset: SceneLightingPreset = "noon";
   private customConfig: ScenePresetConfig | null = null;
@@ -783,17 +808,27 @@ export class SceneLightingController {
   private lit: ScenePresetConfig | null = null;
   /** The lamps of rooms, by where they are. Null while they don't light the rooms. */
   private roomLamps: LampGrid<RoomLamp> | null = null;
+  /** The same with those that are switched off. */
+  private hungLamps: LampGrid<RoomLamp> | null = null;
+  /** Whether the room gives light back of them. By day that is lost in the daylight, and would show outdoors. */
+  private roomGivesBack = false;
+  private readonly lampsNear = new LampsNear();
+  /** Counts up with every change of what `roomsLit` says. */
+  private roomsVersion = 0;
   /** Where the room round someone was last lit from. */
   private readonly litFrom = new THREE.Vector3(Number.NaN, 0, 0);
   private readonly roomColor = new THREE.Color();
   private readonly eyes = new Eyes();
   private exposure = 1;
   private walking = false;
+  /** A walk began, and what is over the walker isn't known yet. */
+  private arriving = false;
   private readonly dayColor = new THREE.Color();
   private openSky = 1;
   /** The strength of the surroundings' light, kept while a frame is drawn from indoors. */
   private surroundings: number | null = null;
   private readonly scratchColor = new THREE.Color();
+  private readonly seenLamps = new THREE.Color();
   /**
    * Stands in for the environment picture in a 3D view drawn without one. The
    * picture is most of the light a surface turned from the sun gets. Being a
@@ -801,6 +836,8 @@ export class SceneLightingController {
    */
   private readonly standInLight = new THREE.HemisphereLight();
   private standInWanted = false;
+  /** Whether the room was lit with an environment picture in the scene. */
+  private litWithPicture = false;
   /** The lamps chosen from, best first once a camera has moved. */
   private scored: { cand: PrecomputedSpotCandidate; score: number }[] = [];
   /** Used over and over, so choosing lamps makes nothing to clean up. */
@@ -981,7 +1018,6 @@ export class SceneLightingController {
       const { up, down } = environmentLight(active.mood);
       this.standInLight.color.copy(up);
       this.standInLight.groundColor.copy(down);
-      this.standInLight.intensity = active.envIntensity;
     }
     this.settleStandIn();
 
@@ -1012,9 +1048,10 @@ export class SceneLightingController {
     return cfg;
   }
 
-  /** Whether the stand-in lights what is drawn next. A style can bring its own environment picture after `apply`. */
+  /** Whether the stand-in lights what is drawn next. A style can bring its own environment picture after `apply`, and then rooms are lit again. */
   private settleStandIn(): void {
     this.standInLight.visible = this.standInWanted && !this.scene.environment;
+    if (this.litWithPicture !== Boolean(this.scene.environment)) this.lightRoom();
   }
 
   /** Dip the lamps: one level, 0 to 1, for each flicker group. Grows with the pooled lights and lens colors, never with the lamps in the model. */
@@ -1029,10 +1066,51 @@ export class SceneLightingController {
       if (cand) bounce.intensity = (cand.bounceIntensity ?? 0) * this.lampLevel(cand.group);
     }
     for (const lens of this.lenses) {
-      const own = lens.userData.flicker as { readonly group: number; readonly color: THREE.Color } | undefined;
-      if (own) lens.color.copy(own.color).multiplyScalar(this.lampLevel(own.group));
+      const own = lens.userData.flicker as LensLight | undefined;
+      if (own) this.seenAs(lens.color.copy(own.color), own.whiteness).multiplyScalar(this.lampLevel(own.group));
     }
     this.lightRoom();
+  }
+
+  /** `color` of a lamp to eyes used to the ones round them. */
+  private seenAs(color: THREE.Color, whiteness: number): THREE.Color {
+    const { r, g, b } = this.eyes.lamps;
+    return color.setRGB(color.r * (1 + (r - 1) * whiteness), color.g * (1 + (g - 1) * whiteness), color.b * (1 + (b - 1) * whiteness));
+  }
+
+  /** Show every lamp there is a light for as eyes see it now. The same few lights and lens colors however many lamps there are, and no shader is built. */
+  private colorLamps(): void {
+    for (const [i, spot] of this.spotPool.entries()) {
+      const cand = this.spotShown[i];
+      if (cand) this.seenAs(spot.color.setHex(cand.colorHex), cand.whiteness);
+    }
+    for (const [i, bounce] of this.bouncePool.entries()) {
+      const cand = this.bounceShown[i];
+      if (cand) this.seenAs(bounce.color.setHex(cand.colorHex), cand.whiteness);
+    }
+    this.setLampLevels(this.lampLevels);
+  }
+
+  /** How far the camera is in a room that its lamps light, 1 in the middle of it to 0 outdoors. */
+  private amongLamps(lit: ScenePresetConfig): number {
+    if (!lit.lightsRooms || !this.roomLamps || Number.isNaN(this.litFrom.x)) return 0;
+    return this.walking ? 1 - this.openSky : lit.indoors ? 1 : 0;
+  }
+
+  /**
+   * Find out which color of lamps eyes get used to where the camera is: the
+   * white ones round it, less the more daylight there is, and none outdoors.
+   */
+  private seeLamps(): void {
+    const { lit } = this;
+    if (!lit) return;
+    const inside = this.amongLamps(lit);
+    const dark = DARK_KEEPS * Math.min(1, ((lit.eyesOpen ?? 1) - 1) / EYES_OPEN);
+    const day = luminance(this.dayColor.setHex(lit.hemiSkyHex)) * lit.hemiIntensity + luminance(environmentLight(lit.mood).up) * lit.envIntensity;
+    usedToLamps(this.lampsNear.whites(this.scratchColor), day, inside * (1 - dark), this.seenLamps);
+    const atOnce = !this.walking || this.arriving;
+    this.eyes.seeLamps(this.seenLamps, atOnce);
+    if (atOnce) this.colorLamps();
   }
 
   /**
@@ -1041,14 +1119,17 @@ export class SceneLightingController {
    * no material is built again. Grows with the lamps near the camera.
    */
   private lightRoom(): void {
+    this.roomsVersion++;
+    this.litWithPicture = Boolean(this.scene.environment);
     const { lit, roomLamps, hemiLight, roomColor } = this;
     const inside = 1 - this.openSky;
-    const lamps = Number.isNaN(this.litFrom.x) ? null : roomLamps;
+    const lamps = this.roomGivesBack && roomLamps && !Number.isNaN(this.litFrom.x);
     if (!lit?.lightsRooms || (!lamps && inside === 0)) return;
     roomColor.setRGB(0, 0, 0);
-    if (lamps) roomLight(lamps, this.litFrom, (group) => this.lampLevel(group), this.scratchColor, roomColor);
+    if (lamps) this.lampsNear.givenBack((group) => this.lampLevel(group), this.eyes.lamps, 1 - this.amongLamps(lit), roomColor);
     if (this.scene.fog && lit.fog) this.scene.fog.color.setHex(lit.fog.colorHex).add(this.scratchColor.copy(roomColor).multiplyScalar(HAZE));
     const { sky, ground } = this.daylight(lit, inside);
+    this.standInLight.intensity = lit.envIntensity * (1 - SURROUNDINGS_IN * inside);
     this.fillLight.color.setHex(lit.fillColorHex);
     if (inside > 0) this.fillLight.color.lerp(this.dayColor.copy(DAY_INDOORS).multiplyScalar(luminance(this.fillLight.color)), inside);
     // Darkness takes daylight away and leaves lamps, so it leaves what a room gives back of them too: a dimmer holds that back.
@@ -1075,21 +1156,22 @@ export class SceneLightingController {
     this.expose();
   }
 
-  /** In a walk, eyes take a moment to get used to the dark. */
+  /** In a walk, eyes take a moment to get used to the dark and to the color of the lamps. */
   setWalking(on: boolean): void {
-    this.walking = on;
+    this.walking = this.arriving = on;
+    this.seeLamps();
   }
 
   /** One frame of a walk. True when the picture changed. */
   openEyes(dt: number): boolean {
-    if (!this.eyes.step(dt)) return false;
-    this.expose();
-    return true;
+    const opened = this.eyes.step(dt), used = this.eyes.stepLamps(dt);
+    if (opened) this.expose();
+    if (used) this.colorLamps();
+    return opened || used;
   }
 
   /** Set the light from above and below to the sky's own, or `inside` of the way to what is left of it in a room. */
-  private daylight(lit: ScenePresetConfig, inside: number): { sky: THREE.Color; ground: THREE.Color } {
-    const { color: sky, groundColor: ground } = this.hemiLight;
+  private daylight(lit: ScenePresetConfig, inside: number, { color: sky, groundColor: ground }: { readonly color: THREE.Color; readonly groundColor: THREE.Color } = this.hemiLight): { sky: THREE.Color; ground: THREE.Color } {
     sky.setHex(lit.hemiSkyHex).multiplyScalar(lit.hemiIntensity);
     ground.setHex(lit.hemiGroundHex).multiplyScalar(lit.hemiIntensity);
     if (inside > 0) {
@@ -1097,7 +1179,7 @@ export class SceneLightingController {
       const below = Math.max(luminance(ground), above * FROM_FLOOR);
       sky.lerp(this.dayColor.copy(DAY_INDOORS).multiplyScalar(above), inside);
       ground.lerp(this.dayColor.copy(DAY_INDOORS).multiplyScalar(below), inside);
-      if (this.scene.environment) {
+      if (this.scene.environment || this.standInWanted) {
         const { up, down } = environmentLight(lit.mood);
         const moved = lit.envIntensity * SURROUNDINGS_IN * inside;
         sky.add(this.dayColor.copy(DAY_INDOORS).multiplyScalar(luminance(up) * moved));
@@ -1107,12 +1189,42 @@ export class SceneLightingController {
     return { sky, ground };
   }
 
+  /** How each room is lit, whoever looks at it from wherever. Null while rooms have no light of their own. */
+  roomsLit(): RoomsLit | null {
+    this.settleStandIn();
+    const { lit } = this;
+    if (!lit?.lightsRooms) return null;
+    return {
+      version: this.roomsVersion,
+      lamps: this.roomGivesBack ? this.roomLamps : null,
+      hung: this.roomGivesBack && this.roomLamps ? this.hungLamps : null,
+      drawn: (lamp) => (this.spotShown as readonly (RoomLamp | null)[]).includes(lamp),
+      level: (group) => this.lampLevel(group),
+      seen: this.eyes.lamps,
+      day: (sky, ground) => {
+        this.daylight(lit, 1, { color: sky, groundColor: ground });
+        if (!this.standInWanted || this.scene.environment) return;
+        // As much of the stand-in as stays of the picture it is there for (`leftInRooms`).
+        const left = lit.envIntensity * (1 - SURROUNDINGS_IN);
+        sky.add(this.dayColor.copy(this.standInLight.color).multiplyScalar(left));
+        ground.add(this.dayColor.copy(this.standInLight.groundColor).multiplyScalar(left));
+      },
+      fromAbove: FROM_ABOVE,
+    };
+  }
+
+  /** The share of the surroundings' light and reflections there is in the scene now that is left in rooms. */
+  leftInRooms(): number {
+    return (1 - SURROUNDINGS_IN) / (this.surroundings === null ? 1 : 1 - SURROUNDINGS_IN * (1 - this.openSky));
+  }
+
   /** How much of the sky is open over the camera, 1 outdoors to 0 deep inside. It only shows where rooms have a light of their own (`lightsRooms`). */
   setOpenSky(share: number): void {
     if (share === this.openSky) return;
     this.openSky = share;
     if (share === 1) this.lightSky();
     this.lightRoom();
+    this.seeLamps();
   }
 
   /** Round the passes of one frame: indoors, part of the surroundings' light is in the room's instead. */
@@ -1131,7 +1243,7 @@ export class SceneLightingController {
 
   /** Back to the sky's light alone, with no room's in it. */
   private unlightRoom(): void {
-    this.roomLamps = null;
+    this.roomLamps = this.hungLamps = null;
     this.lightSky();
   }
 
@@ -1141,6 +1253,7 @@ export class SceneLightingController {
     hemiLight.color.setHex(lit.hemiSkyHex);
     hemiLight.groundColor.setHex(lit.hemiGroundHex);
     hemiLight.intensity = lit.hemiIntensity;
+    this.standInLight.intensity = lit.envIntensity;
     this.fillLight.color.setHex(lit.fillColorHex);
     if (this.scene.fog && lit.fog) this.scene.fog.color.setHex(lit.fog.colorHex);
   }
@@ -1150,14 +1263,20 @@ export class SceneLightingController {
     this.spotShown[i] = cand;
     applyCandidateToSpot(spot, cand, i < this.maxIesSpotMaps);
     spot.intensity *= this.lampLevel(cand.group);
-    if (changed) spot.shadow.needsUpdate = true;
+    this.seenAs(spot.color, cand.whiteness);
+    if (changed) {
+      spot.shadow.needsUpdate = true;
+      this.roomsVersion++;
+    }
     return changed && spot.castShadow;
   }
 
   private showBounce(bounce: THREE.SpotLight, i: number, cand: PrecomputedSpotCandidate | null): void {
     this.bounceShown[i] = cand;
     applyCandidateToBounce(bounce, cand);
-    if (cand) bounce.intensity *= this.lampLevel(cand.group);
+    if (!cand) return;
+    bounce.intensity *= this.lampLevel(cand.group);
+    this.seenAs(bounce.color, cand.whiteness);
   }
 
   private lampLevel(group: number): number {
@@ -1275,11 +1394,13 @@ export class SceneLightingController {
     // number of lights makes three.js compile every material again, a stall at each switch.
     const poolSize = Math.min(all.spotCandidates.length, spotPoolBudget(renderQuality, poolMood));
     this.spotCandidates = spotCandidates;
-    // By day what a lamp adds round it is lost in the daylight, and would show outdoors.
-    if (cfg.lightsRooms && poolMood !== "day") {
-      this.roomLamps = new LampGrid<RoomLamp>(ROOM_CELL_M);
-      for (const lamp of spotCandidates) if (!lamp.isExterior) this.roomLamps.add(lamp.pos[0], lamp.pos[2], lamp);
+    this.roomGivesBack = poolMood !== "day";
+    if (cfg.lightsRooms) {
+      this.hungLamps = lampsIndoors(all.spotCandidates);
+      this.roomLamps = spotCandidates === all.spotCandidates ? this.hungLamps : lampsIndoors(spotCandidates);
+      if (!Number.isNaN(this.litFrom.x)) this.lampsNear.gather(this.roomLamps, this.litFrom);
     }
+    this.seeLamps();
     this.scored = spotCandidates.map((cand) => ({ cand, score: 0 }));
     this.nearLamps = new LampGrid<PrecomputedSpotCandidate>(ROOM_CELL_M);
     for (const cand of spotCandidates) this.nearLamps.add(cand.pos[0], cand.pos[2], cand);
@@ -1391,8 +1512,11 @@ export class SceneLightingController {
   updateCameraFocus(camera: THREE.Camera, orbitTarget: THREE.Vector3, walking = false): boolean {
     if (this.roomLamps && !(camera.position.distanceToSquared(this.litFrom) < LIT_AGAIN_M2)) {
       this.litFrom.copy(camera.position);
+      this.lampsNear.gather(this.roomLamps, this.litFrom);
       this.lightRoom();
+      this.seeLamps();
     }
+    if (walking) this.arriving = false;
     const poolLen = this.spotPool.length;
     const bounceLen = this.bouncePool.length;
     const candLen = this.spotCandidates.length;
@@ -1461,6 +1585,7 @@ export class SceneLightingController {
         if (this.showSpot(spot, shownSpots, slot.cand)) shadowsMoved = true;
       } else {
         // Fewer lamps near than there are lights: the rest would show a lamp twice, or one left behind.
+        if (this.spotShown[shownSpots]) this.roomsVersion++;
         this.spotShown[shownSpots] = null;
         spot.intensity = 0;
       }

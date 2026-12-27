@@ -1,4 +1,4 @@
-import { faceHoldsUp, inspectPlanRings, planHostHoles, pointInOutline, portInfo, surfaceFaceRow, type PortRef, lineLikeOf, linkedCopyLine, wallRecessOf, pipeRow, tradeSizeEnvelope, wallBodyProfile, wallSpan, elementsOfKind, fineLengthText, hostVoidsOf, hostState, isAnalyticalStandIn, isOpeningAccessory, openingWrapOf, partFootprint, partToWorld, organizationOf, phaseCoversOverlap, lengthText, sizeHeight, sizeWidth, unitSystemOf, SEATED_TOLERANCE_MM, type BimElement, type ModelState, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { faceHoldsUp, forEachRingEdge, inspectPlanRings, planHostHoles, pointInOutline, portInfo, surfaceFaceRow, type PortRef, lineLikeOf, linkedCopyLine, wallRecessOf, pipeRow, tradeSizeEnvelope, wallBodyProfile, wallSpan, elementsOfKind, fineLengthText, hostVoidsOf, hostState, isAnalyticalStandIn, isOpeningAccessory, openingWrapOf, partFootprint, partToWorld, organizationOf, phaseCoversOverlap, lengthText, sizeHeight, sizeWidth, unitSystemOf, SEATED_TOLERANCE_MM, type BimElement, type ModelState, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
 import { growAabb, pointsInBand, sharedCentre, type Aabb, type Convex, type ConvexCorners, type P3, type PairMeasure } from "../../geometry/convex";
 import { linkedFaceCrossing } from "../../geometry/linked-faces";
 import { footprintArea, sharedFootprintArea, type Footprint } from "../../geometry/footprint-overlap";
@@ -7,6 +7,7 @@ import { middleBase, voidBase, voidBox } from "../../geometry/wall-cuts";
 import { boxGap, depthText, enoughDepthMm, measureBodyPair, moveOutText } from "../../measure-bodies";
 import { nearPlumb, type BodyRecord } from "../../index-state";
 import { clashSize, boreEntries, convexHull2, isHollowBody, isHollowPart, measuredFinding, measuredOnOutline, partMaterialPieces, levelElevation, roofOpeningPieces, wallHeightsAt } from "../../shapes";
+import { storedDuct } from "../../stored-mechanical";
 import { linkedMountOf, type LinkedMount } from "../../linked-mount";
 import { FIT_SLACK_MM, fitInStudSpace, squareToWall, studExitWords, studOverrunWords, type StudExit, withinWallHeights, type StudOverrun } from "../../stud-space";
 import { clip, feet } from "../format";
@@ -78,6 +79,9 @@ import { CLASH_OUTLINE, framingThroughShell, crossesRoofFace } from "./shell-cro
  * A frame that says how it wraps its opening's edge (`openingWrapOf`) meets
  * that wall by design too: its hole must be there, the wall must fit its
  * throat, and its own solid must clear the wall (`matchWrap`).
+ * An add-on's rule can read a pair closer than two solids can (a pipe in a
+ * hole its joist's code allows). While that rule runs, the pair is its own to
+ * report and none of these rules list it (`RuleDef.settles`).
  *
  * What stands wholly in the studs of a wall that states its layers (a riser, a
  * device box) meets no wall either, nor does a pipe that comes square through
@@ -299,14 +303,14 @@ function matchOpening(model: ModelState, el: BimElement, wall: Extract<BimElemen
     if (!cut || !phaseCoversOverlap(organizationOf(model), cut, el, wall)) continue;
     const up = body.z - voidBase(wall, base, len, v.profile);
     let area = 0;
-    for (const [i, a] of v.profile.entries()) {
-      const b = v.profile[(i + 1) % v.profile.length]!;
+    forEachRingEdge(v.profile, (a, b) => {
       area += a.x * b.y - b.x * a.y;
-    }
+    });
     const turn = Math.sign(area);
     if (!turn) continue;
     const fits = (along: number, height: number) => v.profile.every((a, i) => {
-      const b = v.profile[(i + 1) % v.profile.length]!;
+      const b = v.profile[(i + 1) % v.profile.length];
+      if (!b) throw new Error("A wall opening's outline is missing a corner.");
       const x = turn * (b.y - a.y), y = turn * (a.x - b.x);
       const edge = Math.hypot(x, y);
       if (edge < 1e-9) return true;
@@ -604,8 +608,10 @@ function clipToHeight(poly: readonly { x: number; y: number }[], lo: number, hi:
  * the normal between-services clearance. Nearby runs outside still do. */
 function threadsShell(model: ModelState, run: BimElement | undefined, pieces: readonly Convex[]): boolean {
   if (run?.kind !== "run_segment" || !isHollowBody(pieces)) return false;
-  const first = pieces[0]!;
-  const a = first.points[0]!, b = first.points[first.points.length / 2]!;
+  // One corner of each end ring. Without both there is no bore to follow, so the finding stands.
+  const corners = pieces[0]?.points ?? [];
+  const a = corners[0], b = corners[corners.length / 2];
+  if (!a || !b) return false;
   const axis = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z };
   const dot = (p: P3, q: P3) => p.x * q.x + p.y * q.y + p.z * q.z;
   const length2 = dot(axis, axis);
@@ -637,11 +643,11 @@ function threadsShell(model: ModelState, run: BimElement | undefined, pieces: re
   // Test the actual inner ring. A concave outside recess is not a bore.
   return boreEntries(pieces).some((ring) => {
     let inside = false;
-    for (let i = 0; i < ring.length; i++) {
-      const p = project(ring[i]!), q = project(ring[(i + 1) % ring.length]!);
+    forEachRingEdge(ring, (from, to) => {
+      const p = project(from), q = project(to);
       if ((p.y > point.y) !== (q.y > point.y) &&
           point.x < p.x + (q.x - p.x) * (point.y - p.y) / (q.y - p.y)) inside = !inside;
-    }
+    });
     return inside;
   });
 }
@@ -684,7 +690,7 @@ function* pairSteps(ctx: RuleContext, el: BimElement): Steps<PairResult[]> {
       // Roof solids follow their actual slopes and openings. Test routed services against that material, and a
       // part (a curb, a connector, a support) that comes up through it, but not equipment or a curb seated on the roof.
       if (other.kind === "roof") {
-        if (el.kind !== "run_segment" && el.kind !== "run_fitting" && el.kind !== "duct_segment" &&
+        if (el.kind !== "run_segment" && el.kind !== "run_fitting" && !storedDuct(el) &&
           !(isPart && body.box.min.z < other.box.max.z && body.box.max.z >= other.box.min.z)) continue;
       } else if (!OUR_OBSTACLES.has(other.kind)) continue;
       if (isAnalyticalStandIn(ctx.model.elements[other.elementId])) continue;
@@ -772,6 +778,8 @@ function* pairSteps(ctx: RuleContext, el: BimElement): Steps<PairResult[]> {
     // An ordinary uncut riser retains its penetration review. A riser
     // intersecting both void and solid is an undersized or misplaced cut.
     if (floor?.kind === "slab" && (measure.kind !== "overlap" || !inHostOpening(ctx, body, other, floor))) continue;
+    // An add-on's rule that reads this pair closer than two solids (a pipe in a joist's hole) speaks for it.
+    if (obstacle && ctx.settled(obstacle, el, measure)) continue;
     out.push({
       other, measure, clearanceMm, isStructure,
       ...(linkedFace !== undefined ? { linkedFace } : {}),
@@ -1213,7 +1221,7 @@ export const coordinationRules: readonly RuleDef[] = [
   },
   {
     id: "clash-hard",
-    version: 11,
+    version: 12,
     pack: "coordination",
     pairsOnly: true,
     severity: "error",
@@ -1285,7 +1293,7 @@ export const coordinationRules: readonly RuleDef[] = [
   },
   {
     id: "clash-self",
-    version: 2,
+    version: 3,
     pack: "coordination",
     pairsOnly: true,
     severity: "error",
@@ -1297,7 +1305,7 @@ export const coordinationRules: readonly RuleDef[] = [
   },
   {
     id: "clash-soft",
-    version: 10,
+    version: 11,
     pack: "coordination",
     pairsOnly: true,
     severity: "warning",

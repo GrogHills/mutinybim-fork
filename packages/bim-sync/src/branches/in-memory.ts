@@ -26,11 +26,12 @@ import {
   type RecordedLineageAct,
 } from "@permitzip/bim-kernel/lineages";
 import { SyncHub, type HubOptions } from "../hub";
-import { Sequencer } from "../sequencer";
+import { Sequencer, type FileBringer } from "../sequencer";
 import { InMemoryCommitStore } from "../store";
 import { SavedInMemoryCommitStore } from "../saved-store";
 import { branchHistory, lazyHistory, storeHistory, type HistoryReader, type MergeFork } from "./history";
 import { computeBranchRebase } from "./rebase";
+import { receivedReader } from "./received";
 import { BranchRefusal, InMemoryBranchRegistry, type InMemoryRegistrySnapshot } from "./registry";
 import { BranchService } from "./service";
 import type { BranchMergeIntoHost } from "./merge-into";
@@ -88,6 +89,8 @@ export class InMemoryLineageActs implements LineageActRecorder {
 }
 
 export interface InMemoryLineageOptions {
+  /** Where the files of part types a model doesn't have yet come from, for Main and its copies (`Sequencer.setFileBringer`). */
+  readonly bringFiles?: FileBringer;
   /** Latest server-owned rules. Read in the decision queue, even on open sockets. */
   readonly pullRules?: () => PullRules | undefined;
   /** Where copies' checkpoints live; absent: copies replay from their fork. */
@@ -159,6 +162,7 @@ export class InMemoryBranchHost {
   static async start(initial: ModelState, hubOptions: Omit<HubOptions, "branches"> = {}, mergeSource: MergeApprovalSource | InMemoryMergeSession | null = null, lineageOptions: InMemoryLineageOptions = {}, restored?: InMemoryHostSnapshot, persistence: InMemoryHostPersistence | null = null): Promise<InMemoryBranchHost> {
     const store = InMemoryBranchHost.storeFor(restored ? restored.main.head : initial, restored ? restored.main.history : [], persistence);
     const sequencer = await Sequencer.start(store);
+    if (lineageOptions.bringFiles) sequencer.setFileBringer(lineageOptions.bringFiles);
     sequencer.setWriteGate(write => branchWriteRefusal(pullRuleFor(lineageOptions.pullRules?.(), ROOT_LINEAGE_ID), write));
     const registry = new InMemoryBranchRegistry(undefined, restored?.registry,
       persistence ? (snapshot, replacement) => host.saveRecords(snapshot, replacement) : undefined);
@@ -259,6 +263,7 @@ export class InMemoryBranchHost {
     };
     return {
       line: (branchId) => hostOf().line(branchId),
+      upgradePolicy: async (branchId) => (await hostOf().servedLineage(branchId)).sequencer.upgradePolicy(),
       decided: async (branchId) => (await hostOf().servedLineage(branchId)).sequencer.decided(),
       closeSource: async (source, revision, mayClose) => {
         const host = hostOf();
@@ -481,6 +486,7 @@ export class InMemoryBranchHost {
     const ref = this.registry.getNow(modelId);
     if (!ref || ref.baseModelId !== base) return null;
     sequencer.onCommit(() => this.changed("edit"));
+    if (this.lineageOptions.bringFiles) sequencer.setFileBringer(this.lineageOptions.bringFiles);
     const rule = () => pullRuleFor(this.lineageOptions.pullRules?.(), ref.branchId);
     sequencer.setWriteGate(write => {
       const state = this.registry.stateOf(modelId) ?? "closed";
@@ -495,6 +501,12 @@ export class InMemoryBranchHost {
     });
     const targetHistory = async (lineageId: string) => (lineageId === where().parentId ? parentHistory : (await this.line(lineageId)).history);
     const ownHistory = branchHistory(() => this.registry.baseRevisionOf(modelId) ?? pin, store, parentHistory);
+    const received = receivedReader({
+      baseModelId: base,
+      rows: () => this.registry.rows(base),
+      line: (id) => this.line(id),
+      decided: async (id) => (await this.servedLineage(id)).sequencer.decided(),
+    }, here.lineage.id, () => where().target.lineage.id);
     const service = new BranchService({
       modelId,
       registry: this.registry,
@@ -548,6 +560,7 @@ export class InMemoryBranchHost {
             branchHeadModel,
             mainHistory: await targetHistory(target.lineage.id),
             branchHistory: ownHistory,
+            received,
             upgradePolicy: sequencer.upgradePolicy(),
             ...(target.lineage.parent !== null ? { ontoName: `"${target.lineage.name}"` } : {}),
             ...(fork ? { fork } : {}),
@@ -598,6 +611,8 @@ export class InMemoryBranchHost {
             autoMergedIds: computed.autoMergedIds,
             conflicts: [],
             ...(computed.warnings ? { warnings: computed.warnings } : {}),
+            ...(computed.notDeleted ? { notDeleted: computed.notDeleted } : {}),
+            ...(computed.checkCutShort ? { checkCutShort: true } : {}),
             message: computed.message,
           };
         }),
@@ -606,7 +621,7 @@ export class InMemoryBranchHost {
     // A merge compares with and lands on the line this copy merges into now: its parent, or the line the parent merged into.
     const sides = async (): Promise<MergeSides> => {
       const { target, fork } = where();
-      return { branch: service.current() ?? ref, mainHistory: await targetHistory(target.lineage.id), branchHistory: ownHistory, branchHead: await sequencer.head(), ...(fork ? { fork } : {}) };
+      return { branch: service.current() ?? ref, mainHistory: await targetHistory(target.lineage.id), branchHistory: ownHistory, branchHead: await sequencer.head(), received, ...(fork ? { fork } : {}) };
     };
     const targetSequencer = () => servedOf(where().target.lineage.id).sequencer;
     const merge = typeof source === "function"

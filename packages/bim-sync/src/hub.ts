@@ -29,6 +29,7 @@ import {
   type PlayLeftOut,
   type Revision,
   timedWork,
+  withInstallRecord,
   writeModelSettings,
 } from "@permitzip/bim-kernel";
 import { activePackSet, modelPackSet, modelStatePackSet, withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
@@ -144,6 +145,8 @@ export interface ConnectionPrincipal {
   readonly canManage?: boolean;
   /** Only a host that verified this person's account may establish private-note origin. */
   readonly verifiedNoteAccountId?: string;
+  /** Authenticated storage principal, including for an agent acting on this person's behalf. */
+  readonly fileAccountId?: string;
   /** Set by a host that withholds private record notes from this connection. */
   readonly privateNotesHidden?: true;
   /** Tell the editor its effective permissions for this copy. Defaults to on for role-aware hosts. */
@@ -428,8 +431,9 @@ export class SyncHub {
   /**
    * The owner opened a link on this model: make the building guests get.
    * Kept, and following the edits, until `closeToGuests`, which ends this with an error if it wasn't made yet.
+   * Answers the view they start in: the one asked for, or else the one the model has for them.
    */
-  openToGuests(link: GuestLink): Promise<void> {
+  openToGuests(link: GuestLink): Promise<string | null> {
     this.link = link;
     return this.guests.copies.open(link.startViewId);
   }
@@ -859,7 +863,8 @@ export class SyncHub {
         const readOnlyReason = principal.canWrite ? undefined : principal.lineage
           ? readOnlyWords(principal.lineage.rights, principal.lineage.lineageId)
           : "You can view this model but not edit it. Ask a project admin for model editing access.";
-        if (wrongActor || (readOnlyReason && !this.options.readSaveReceipt)) {
+        const refusal = wrongActor ? "You can only edit as yourself" : this.options.readSaveReceipt ? undefined : readOnlyReason;
+        if (refusal) {
           this.sendTo(conn, {
             type: "outcome",
             idempotencyKey: msg.request.idempotencyKey,
@@ -867,7 +872,7 @@ export class SyncHub {
               status: "rejected",
               error: {
                 code: "forbidden",
-                message: wrongActor ? "You can only edit as yourself" : readOnlyReason!,
+                message: refusal,
                 elementIds: [],
               },
             },
@@ -893,6 +898,7 @@ export class SyncHub {
           const discard = request.command.type === "discard_branch_changes" ? await this.discardBase(request.command.ids) : {};
           const context = {
             ...restrictions, ...discard,
+            ...(principal.fileAccountId ? { fileAccountId: principal.fileAccountId } : {}),
             ...(readOnlyReason ? { readOnlyReason } : principal.verifiedNoteAccountId ? { verifiedNoteAccountId: principal.verifiedNoteAccountId } : {}),
           };
           outcome = await this.sequencer.submit(request, Object.keys(context).length ? context : undefined);
@@ -1060,16 +1066,19 @@ export class SyncHub {
     }
   }
 
-  /** Check only records visible to this peer. Older pages cannot render a
-   * list-valued schedule filter or an unsupported part definition. */
+  /** Check only records visible to this peer. Ask it to reload when ignoring a setting would change the printed drawing. */
   private unreadableRecords(connectionId: string, elements: Iterable<BimElement>, definitions: Iterable<PartTypeDefinition> = []): string | null {
     const peer = this.peers.get(connectionId);
     const readsBorders = peerHas(peer, PROTOCOL_FEATURES.documentsTitleBlockBorders);
     const unread = (def: PartTypeDefinition): string | null => (partTypeProtocolFeatures(def).some((f) => !peerHas(peer, f)) ? `This model has a part type (${def.typeName}) that this version of the app can't read. Reload the page to update the app, then open the model again` : null);
+    const readsMarkerLevel = peerHas(peer, PROTOCOL_FEATURES.viewsMarkerLevel);
     const readsFixedUnits = peerHas(peer, PROTOCOL_FEATURES.annotationDimensionFixedUnits);
     const readsCount = peerHas(peer, PROTOCOL_FEATURES.scheduleAutoCount);
     const readsLists = peerHas(peer, PROTOCOL_FEATURES.schedulesListFilters);
     for (const el of elements) {
+      if (!readsMarkerLevel && el.kind === "view" && !el.deleted && el.props?.markerLevelId !== undefined) {
+        return "This model has a section or elevation with a separate marker level. Reload the page to update the app, then open the model again";
+      }
       if (!readsFixedUnits && el.kind === "drawing_item" && !el.deleted && el.dim?.style?.fixedUnits !== undefined) {
         return "This model has a dimension that keeps its own units. Reload the page to update the app, then open the model again";
       }
@@ -1406,11 +1415,24 @@ export class SyncHub {
     }
   }
 
-  /** History returns whole records. Match the walk profile seen on join and live,
+  /** A late joiner may lack optional fields that every peer read at save time.
+   * Use the same projection for welcome, changes, before-images and history. */
+  private optionalFieldLowering(connectionId: string): ((el: BimElement) => BimElement) | null {
+    const peer = this.peers.get(connectionId);
+    const behind = !peerHas(peer, PROTOCOL_FEATURES.viewsWalkBehind);
+    const status = !peerHas(peer, PROTOCOL_FEATURES.constructionInstallStatus);
+    if (!behind && !status) return null;
+    return (el) => {
+      const view = behind ? lowerWalkBehindForOlderPeer(el) : el;
+      return status ? withInstallRecord(view, null) : view;
+    };
+  }
+
+  /** History returns whole records. Match the optional fields seen on join and live,
    * without changing the stored history or the commands used for replay. */
   private historyFor(connectionId: string, reply: ServerMessage): ServerMessage {
-    if (peerHas(this.peers.get(connectionId), PROTOCOL_FEATURES.viewsWalkBehind)) return reply;
-    const lower = lowerWalkBehindForOlderPeer;
+    const lower = this.optionalFieldLowering(connectionId);
+    if (!lower) return reply;
     const records = (elements: BranchBase["elements"]) => Object.fromEntries(
       Object.entries(elements).map(([id, el]) => [id, el && lower(el)]),
     );
@@ -1495,14 +1517,14 @@ export class SyncHub {
     const set = (this.modelId ? modelPackSet(this.modelId) : null) ?? activePackSet();
     const table = this.olderPeerTable(connectionId, set);
     const pipes = !peerHas(this.peers.get(connectionId), PIPES_ADDON_PRODUCTS_FEATURE);
-    const behind = !peerHas(this.peers.get(connectionId), PROTOCOL_FEATURES.viewsWalkBehind);
-    if (!table && !pipes && !behind) return null;
+    const optional = this.optionalFieldLowering(connectionId);
+    if (!table && !pipes && !optional) return null;
     return {
       set,
       lower: (el) => {
         const kinds = table ? lowerForOlderPeer(el, table) : el;
         const joints = pipes ? lowerPipeJointForOlderPeer(kinds) : kinds;
-        return behind ? lowerWalkBehindForOlderPeer(joints) : joints;
+        return optional ? optional(joints) : joints;
       },
     };
   }

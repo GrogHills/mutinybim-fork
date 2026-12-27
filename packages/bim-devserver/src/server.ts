@@ -61,6 +61,8 @@ import type { localDrawingSets } from "./drawing-sets";
 import { createLocalLibraryHandler } from "./local-library";
 import { createLocalSiteContextHandler } from "./site-context";
 import { handleSkinFiles } from "./skin-files";
+import { figureFolder, withPeople } from "@permitzip/bim-library/node";
+import { figuresFrom } from "@permitzip/bim-script/offered-figures";
 
 // The kernel carries no trade: gas, plumbing and air systems are first-party add-ons, installed before any model is built.
 installFirstPartyAddOns();
@@ -147,7 +149,16 @@ const startingModel =
 const localMerges = process.env.BIM_DEV_AUTHORITY_URL ? null : new LocalMerges(startingModel.modelId);
 /** The model's mesh files on this computer (`mesh-files.ts`), once the editor is served. */
 let meshFiles: import("./mesh-files").LocalMeshFiles | null = null;
-const models = await InMemoryBranchHost.start(startingModel, { schedules: kernelScheduleEvaluator() }, localMerges);
+const ownFigures = process.env.MUTINYBIM_FIGURES_DIR ? figureFolder(process.env.MUTINYBIM_FIGURES_DIR) : null;
+const figures = await figuresFrom(ownFigures, withPeople(ownFigures ?? undefined));
+const models = await InMemoryBranchHost.start(startingModel, { schedules: kernelScheduleEvaluator() }, localMerges, {
+  // Somebody placed by name brings a file, kept with this computer's other mesh files.
+  bringFiles: (modelId, digests) => figures.bring(digests, async (files) => {
+    if (!meshFiles) return "This server keeps no files, so nobody can be placed by name. Nothing was changed.";
+    for (const { digest, read } of files) await meshFiles.put(digest, await read(), modelId);
+    return null;
+  }),
+});
 // The Showcase Campus opens with working copies (a private MEP option, a contractor coordination copy, an owner review copy).
 if (process.env.BIM_DEV_MODEL === "showcase" && process.env.BIM_DEV_SHOWCASE_COPIES !== "0") {
   const copies = await seedShowcaseCopies(models);
@@ -468,12 +479,17 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
     const bytes = await readRequestBody(req);
     if (!Buffer.isBuffer(bytes)) return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
     try {
-      const body = JSON.parse(bytes.toString("utf8")) as Partial<EnqueueProposalInput>;
+      const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+      const body: { readonly [K in keyof EnqueueProposalInput]?: unknown } = typeof parsed === "object" && parsed !== null ? parsed : {};
       if (!body.title || !body.agent || !Array.isArray(body.commands) || body.commands.length === 0) {
         return send(res, 400, "application/json", JSON.stringify({ error: "Provide title, agent, and at least one command." }));
       }
+      const id = body.id || undefined;
+      if (id !== undefined && typeof id !== "string") {
+        return send(res, 400, "application/json", JSON.stringify({ error: "Give the proposal's id as text, or leave it out." }));
+      }
       const created = await proposalQueue.enqueue({
-        ...(body.id ? { id: body.id } : {}),
+        ...(id ? { id } : {}),
         title: String(body.title),
         summary: String(body.summary ?? body.title),
         agent: String(body.agent),
@@ -487,26 +503,26 @@ async function handle(req: IncomingMessage, res: ServerResponse, clientJs: () =>
       return send(res, 400, "application/json", JSON.stringify({ error: err instanceof Error ? err.message : "Could not enqueue proposal." }));
     }
   }
-  const proposalAction = /^\/api\/dev\/proposals\/([^/]+)\/(approve|keep|plan|rebase|return|decline)$/.exec(url.pathname);
-  if (proposalAction && req.method === "POST") {
+  const [, rawId, action] = /^\/api\/dev\/proposals\/([^/]+)\/(approve|keep|plan|rebase|return|decline)$/.exec(url.pathname) ?? [];
+  if (rawId !== undefined && action !== undefined && req.method === "POST") {
     let id: string;
     try {
-      id = decodeURIComponent(proposalAction[1]!);
+      id = decodeURIComponent(rawId);
     } catch {
       return send(res, 400, "application/json", JSON.stringify({ error: "Invalid proposal id." }));
     }
-    const action = proposalAction[2]!;
     const bytes = await readRequestBody(req);
     if (!Buffer.isBuffer(bytes)) return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
-    let body: Record<string, unknown> = {};
+    let body: { readonly [K in "reviewVersion" | "actor" | "overrideDeterminationIds" | "note" | "elementId" | "keep"]?: unknown } = {};
     if (bytes.length > 0) {
       try {
-        body = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+        const parsed: unknown = JSON.parse(bytes.toString("utf8"));
+        if (typeof parsed === "object" && parsed !== null) body = parsed;
       } catch {
         return send(res, 400, "application/json", JSON.stringify({ error: "Invalid JSON body." }));
       }
     }
-    if (!body || typeof body.reviewVersion !== "string" || !body.reviewVersion) {
+    if (typeof body.reviewVersion !== "string" || !body.reviewVersion) {
       return send(res, 409, "application/json", JSON.stringify({ ok: false, message: "Reload the review queue to get the current proposal version." }));
     }
     const keep = isPartialApplySelection(body.keep) ? body.keep : null;

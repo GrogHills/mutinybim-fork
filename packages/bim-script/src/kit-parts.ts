@@ -1,5 +1,6 @@
 import {
   builtinPartType,
+  elementsOfKind,
   withLeadTime,
   type LeadTimeInput,
   ASSET_CARE_KEYS,
@@ -64,6 +65,7 @@ import {
   type PartConnector,
   AVATAR_BEHAVIOR,
   DRIVE_BEHAVIOR,
+  LEAN_BEHAVIOR,
   STATIONARY_DRIVE_BEHAVIOR,
   LOAD_BEHAVIOR,
   RIDES_BEHAVIOR,
@@ -142,6 +144,7 @@ import { partConnectorAt, partConnectorFit, partHostingRead, partPlacement } fro
 import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import { onWorking, onWorkingIfAny, sliceOf } from "./working";
 import { figureOf } from "./skin-rig";
+import { readSkinFiles, skinFileRead } from "./skin-file-read";
 import { ScriptReadError, sliceHoldsAll } from "./slice";
 
 export type { PartParameterReview, PartParameterReviewRow, PartParameterReviewSpec, PartParameterSide } from "./kit-part-parameter-review";
@@ -293,7 +296,8 @@ function pieceAlong(from: PiecePoint, to: PiecePoint, section: readonly (readonl
   const along = (p: readonly [number, number, number], f: readonly [number, number, number]) => p[0] * f[0] + p[1] * f[1] + p[2] * f[2];
   const sectionPoints = corners.map(([u, v]) => {
     if (!frame) return { x: round(a[0] + u), y: round(a[1] + v) };
-    const p = [0, 1, 2].map((i) => a[i]! + frame.y[i]! * u + frame.z[i]! * v) as unknown as [number, number, number];
+    const at = (i: 0 | 1 | 2) => a[i] + frame.y[i] * u + frame.z[i] * v;
+    const p = [at(0), at(1), at(2)] as const;
     return { x: round(along(p, frame.y)), y: round(along(p, frame.z)) };
   });
   // Check the actual stored coordinates. A tiny edge can disappear when rounded to 0.001 mm.
@@ -457,7 +461,10 @@ export interface PartStart {
   /** One of the kernel's part categories. */
   readonly category: (typeof PART_CATEGORIES)[number];
   readonly description?: string;
-  /** Optional placement hosting rule: `"wall_face"` snaps flush onto wall finish faces (+Y into room) and auto-rotates on hover/drag. */
+  /**
+   * What it mounts on: `"wall_face"` snaps flush onto wall finish faces (+Y into room) and auto-rotates on hover/drag.
+   * `"suspended"` hangs on rods or cables at any height; `"ceiling_space"` goes above the ceiling.
+   */
   readonly hosting?: PartHostingMode;
   /** What a tag shows, in order: parameter names, or "mark" / "type_name". */
   readonly tagFields?: readonly string[];
@@ -1519,9 +1526,6 @@ function ownMaterial(spec: PartMaterialSpec, helper: string): PartMaterial {
   return read.data;
 }
 
-/** What each file read by `parts.skinFiles` is, for `PartBuilder.skinFile`. */
-const readSkinFiles = new WeakMap<SkinFileRead, SkinFileInfo>();
-
 /** A part type by id, by family and type name, or by a placed part's id or mark. */
 function partTypeAt(model: ModelState, ref: string) {
   const low = ref.trim().toLowerCase();
@@ -1664,6 +1668,21 @@ export class PartBuilder {
    */
   load(spec: { readonly massKg?: number } = {}): this {
     return this.behavior({ kind: LOAD_BEHAVIOR.kind, ...spec });
+  }
+
+  /**
+   * People can stand the part against a wall or an edge and climb it, once
+   * they carry it there as an item of a game. Draw it standing straight up on
+   * its base, as long as `length`, to be climbed facing its +y. It then leans
+   * by itself: `tiltDeg` from the floor (75.5, a quarter as far out as up). It
+   * should reach `past` an edge (0.9 m), so there is something to hold.
+   */
+  leans(spec: { readonly length: Length; readonly tiltDeg?: number; readonly past?: Length }): this {
+    const { length, tiltDeg, past } = spec;
+    return this.behavior({
+      kind: LEAN_BEHAVIOR.kind, lengthMm: fixedMm(length, "How long it leans"),
+      ...(tiltDeg !== undefined ? { tiltDeg } : {}), ...(past !== undefined ? { pastMm: fixedMm(past, "How far past the edge it goes") } : {}),
+    });
   }
 
   /**
@@ -1861,7 +1880,11 @@ export class PartBuilder {
     if (!(HVAC_HEATING_TYPES as readonly string[]).includes(ratings.heating)) {
       throw new PartBuildError(`hvacRatings: heating is one of ${HVAC_HEATING_TYPES.join(", ")} (got ${describeInvalidValue(ratings.heating)}).`);
     }
-    const def = (name: string) => HVAC_RATING_PARAM_DEFS.find((d) => d.name === name)!;
+    const def = (name: string) => {
+      const found = HVAC_RATING_PARAM_DEFS.find((d) => d.name === name);
+      if (!found) throw new PartBuildError(`hvacRatings: there is no rating named ${name}.`);
+      return found;
+    };
     const heating = def(HVAC_RATING_PARAMS.heatingType);
     this.param(heating.name, { kind: "choice", label: heating.label, choices: heating.choices, value: ratings.heating });
     if (ratings.economizer !== undefined) {
@@ -3147,7 +3170,7 @@ export const parts = {
       const terms = wordsIn(key).map((word) => [word, word.length > 3 ? word.replace(/(ch|sh|ss|x|z)es$|s$/, "$1") : word] as const);
       if (!terms.length) return [];
       return entries.filter((entry) => {
-        const { hosting, typeValues } = entry.definition;
+        const { hosting = entry.hosting, typeValues } = entry.definition;
         const text = Object.values(typeValues).filter((v) => typeof v === "string").join(" ");
         const tokens = new Set(wordsIn(`${label(entry)} ${hosting ?? ""} ${text}`));
         return terms.every(([word, singular]) => tokens.has(word) || tokens.has(singular));
@@ -3233,8 +3256,11 @@ export const parts = {
    */
   setWarrantyStart(ctx: ScriptContext, partRef: string, date: string | null): { readonly partId: string } {
     const partId = onWorking(ctx, "parts.setWarrantyStart", (model) => {
+      const exact = model.elements[partRef];
       const low = partRef.trim().toLowerCase();
-      const part = Object.values(model.elements).find((e): e is Extract<typeof e, { kind: "part" }> => e.kind === "part" && (e.id === partRef || e.mark.trim().toLowerCase() === low));
+      const matches = exact?.kind === "part" ? [exact] : low ? elementsOfKind(model.elements, "part").filter((e) => e.mark.trim().toLowerCase() === low) : [];
+      if (matches.length > 1) throw new ScriptRunError(`parts.setWarrantyStart: more than one placed part has mark "${partRef}". Pass the part ID instead.`);
+      const part = matches[0];
       if (!part) throw new ScriptRunError(`parts.setWarrantyStart: no placed part "${partRef}" (by id or mark).`);
       const type = model.elements[part.typeId];
       if (type?.kind !== "part_type" || !type.definition.instanceParams.some((p) => p.name === WARRANTY_START_PARAM)) {
@@ -3370,15 +3396,7 @@ export const parts = {
     if (slice && !sliceHoldsAll(slice, "mesh_file")) throw new ScriptReadError('To list the files with parts.skinFiles, include "mesh_file" in reads.kinds or set reads.all to true.');
     return onWorking(ctx, "parts.skinFiles", (model) => Object.values(model.elements).flatMap((el): SkinFileRead[] => {
       const info = skinFileInfoOf(el);
-      if (!info) return [];
-      const file: SkinFileRead = {
-        fileId: el.id, digest: info.digest, source: info.source, bounds: info.bounds, vertices: info.vertices, triangles: info.triangles,
-        bones: info.bones.map(({ name, parent, at }) => ({ name, parent: info.bones[parent]?.name ?? null, at })),
-        moves: (info.moves ?? []).map(({ name, seconds, travelMm }) => ({ name, seconds, travel: travelMm })),
-        materials: info.materials.map(({ name, color, roughness, metalness, picture, normal, shine }) => ({ name, color, roughness, metalness, picture: picture !== undefined, normal: normal !== undefined, shine: shine !== undefined })),
-      };
-      readSkinFiles.set(file, info);
-      return [file];
+      return info ? [skinFileRead(el.id, info)] : [];
     }));
   },
 

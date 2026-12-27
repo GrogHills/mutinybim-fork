@@ -172,9 +172,9 @@ beam end.
 
 | Rule | Applies to | Reports |
 | --- | --- | --- |
-| `struct.bearing_length` | precast beams; beams that state no material; steel ends said to be seated | error: a seat shorter than max(3 in., clear span/180), or (non-steel) a gap to the column at it, saying whether that column is beside the end, too low or too high |
+| `struct.bearing_length` | precast beams; beams that state no material; steel ends said to be seated | error: a seat shorter than max(3 in., clear span/180), or (non-steel) a gap to the column at it, saying whether that column is beside the end, too low or too high; or a gap between the wood plate under the end and the stud below, naming both. Note: ends between studs on a single plate, or on studs over 16 in. apart |
 | `struct.steel_connectivity` | other steel ends | error: the end misses a support it was meant for, including a column tied to its level that doesn't carry it; warning: rival supports, conflicting material, or a top overlap that stops short of the support axis |
-| `struct.beam_end_unsupported` | all beams | warning: nothing at this end at all |
+| `struct.beam_end_unsupported` | all beams | warning: nothing at this end at all, or a wood plate that nothing carries on one side of it |
 
 **Material** is read from the class (`struct.beam_steel`, `struct.beam_precast`),
 the section designation (catalogue, or HSS, pipe, C, Z, angle and tapered
@@ -206,6 +206,13 @@ Physical against analytical, with 10 in. columns 20 ft apart:
 | 12 in. short of one centre (7 in. off the face) | `steel_connectivity` error |
 | on the line, 18 in. above the column tops | `steel_connectivity` error |
 | parallel, 30 in. to one side | `beam_end_unsupported` warning |
+
+**A beam end on a wood plate** (a level beam laid flat, up to 4 in. thick) is
+followed down to what carries the plate. A stud, wall, slab or beam right under
+the end, or one within 4 ft on each side, is accepted by position. No check here
+looks at the plate's bending or crushing, and no code limit is applied: the
+engineer confirms that the plate can span there. A sloped plate, or one that
+stands on parts, isn't followed.
 
 **Settings** (`checks.configureRules`): `connection_tolerance_in` on
 `struct.steel_connectivity` (default 2 in., a modeling default, not a code
@@ -414,8 +421,16 @@ and criteria records.
 - Where other beams fill the gap, the column carries the end through them. A
   rafter on a stud wall's double top plate comes down on the stud under it. A
   sloped rafter need only meet the plate somewhere across its width. The stud
-  must still be under the end in plan: an end on a plate between two studs is
-  not shared between them, and is reported in `unsupportedBeamEnds`.
+  must still be under the end in plan, within its own size and 50 mm. It then
+  takes the whole reaction.
+- An end on a wood plate with no single stud under it is shared between the
+  nearest stud on each side by distance, with the plate as a simple span: 4 in.
+  from one stud and 8 in. from the other gives them two thirds and one third.
+  `startSupport` or `endSupport` is then `{ kind: "plate", id, columns }`, whose
+  shares add up to 1. Both studs must carry the plate, be within 4 ft of the end
+  and stand together with it. If different phases or separation groups have
+  different pairs, nothing is shared and `problems` says so. The plate's bending
+  and strength are not checked: check that it can carry the load to the studs.
 - Every member on the way down must stand on the next: up to 3 mm apart counts
   as touching, because stored sizes are rounded. A wider gap, such as a missing
   plate, ends the path. Each must also be one structure with the beam and the
