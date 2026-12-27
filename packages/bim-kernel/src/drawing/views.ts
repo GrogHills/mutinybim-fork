@@ -7,7 +7,7 @@ import { disciplineTone, viewElementDisplay, organizationDisplay, organizationSt
 export { disciplineTone, viewElementDisplay, leftOutOfDisciplineView, viewLevelElements, visibleViewLevelElements, planHeightRange, planViewRangeExcludes, planCutLeavesOut, planAutoTopLimitForLevels, planReachRange, otherLevelElementsInRange, planTagDrawn } from "./view-visibility";
 import { elevationText, lengthText, paperSizeText, pitchText, unitSystemOf, type UnitSystem } from "../display-units";
 import { activeCategoryRegistry, isRepetitiveDevicePartCategory, type CategoryRegistry } from "../categories/registry";
-import { activePackSet, modelInForce, withModelInForce, withModelStatePacks } from "../packs/scope";
+import { activePackSet, modelInForce, withDefaultModelStatePacks, withModelInForce, withModelStatePacks } from "../packs/scope";
 import type { PackSet } from "../packs/set";
 import { registerRevisionCarry } from "../revision-carry";
 import { disciplineCovers, disciplineListCovers } from "../disciplines/registry";
@@ -4964,6 +4964,11 @@ export function planPrintedText(model: ModelState, rawView: ViewElement, assumeT
  */
 export function buildViewScene(model: ModelState, viewId: string, backgrounds: readonly SheetReference[] = [], opts: { readonly linked3d?: readonly LinkedSurfaceSource[]; readonly traceSources?: boolean } = {}): { scene: SheetScene; frame: ViewFrame } {
   if (model.modelId && model.modelId !== modelInForce()) return withModelInForce(model.modelId, () => buildViewScene(model, viewId, backgrounds, opts));
+  // The model's own add-ons draw it, as they do on a sheet: an add-on's live diagram would come out blank without them.
+  return withDefaultModelStatePacks(model, () => buildViewSceneInScope(model, viewId, backgrounds, opts));
+}
+
+function buildViewSceneInScope(model: ModelState, viewId: string, backgrounds: readonly SheetReference[], opts: { readonly linked3d?: readonly LinkedSurfaceSource[]; readonly traceSources?: boolean }): { scene: SheetScene; frame: ViewFrame } {
   const rawView = model.elements[viewId];
   if (!rawView || rawView.kind !== "view" || rawView.deleted) throw new Error(`View ${viewId} does not exist`);
   const view = resolveViewElement(model.elements, rawView);
