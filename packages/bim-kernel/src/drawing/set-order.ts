@@ -60,7 +60,7 @@ function compareText(a: string, b: string): number {
 export const SHEET_PAGE_ORDER_FIELD = "page_order";
 
 /** The page a sheet asks for, or null. Only a whole number counts, so a typing mistake falls back to the sheet number. */
-function pageOrder(sheet: Ordered): number | null {
+export function sheetPageOrder(sheet: Pick<Ordered, "fields" | "props">): number | null {
   const text = (sheet.props?.fields ?? sheet.fields)?.[SHEET_PAGE_ORDER_FIELD];
   return typeof text === "string" && /^\s*[0-9]{1,6}\s*$/.test(text) ? Number(text) : null;
 }
@@ -74,8 +74,8 @@ function pageOrder(sheet: Ordered): number | null {
  * order above. It never renumbers, and it ignores `props.sortOrder`, which ranks sheets in reports.
  */
 export function compareSheetNumbers(a: Ordered, b: Ordered): number {
-  const pa = pageOrder(a);
-  const pb = pageOrder(b);
+  const pa = sheetPageOrder(a);
+  const pb = sheetPageOrder(b);
   if (pa !== pb) return pa === null ? 1 : pb === null ? -1 : pa - pb;
   const an = a.number.trim();
   const bn = b.number.trim();
