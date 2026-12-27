@@ -4755,15 +4755,16 @@ export class ModelViewer3D {
   }
 
   /**
-   * An arrow key went down or came up. Held during a walk, it turns and tilts
-   * the view where the eye stands, as a drag does. False without a walk, so
-   * the host may use the key.
+   * An arrow key went down or came up. Held, it turns and tilts the 3D view
+   * as a drag does: about the orbit point or, walking, where the eye stands.
+   * False when there is nothing to turn (plan) or something else has the
+   * camera, so the host may use the key.
    */
   lookKey(code: string, down: boolean): boolean {
     const key = lookKeyOf(code);
     if (!key) return false;
     if (!down) return this.walk.look.delete(key);
-    if (!this.walkOn || this.paused || !this.controls.enabled) return false;
+    if (this.mode === "plan" || this.paused || !this.controls.enabled || (this.activeCameraMode && !this.walkOn)) return false;
     this.walk.look.add(key);
     return true;
   }
