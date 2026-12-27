@@ -1,4 +1,4 @@
-# MutinyBIM pack contract, version 1.41.0
+# MutinyBIM pack contract, version 1.42.0
 
 **Internal, versioned, enforced. Not a public promise** until MutinyBIM is
 open-sourced (product decision, Oct 29 2026). Pack authors import `@permitzip/bim-pack`
@@ -1256,6 +1256,9 @@ own words. Every name is trade-neutral.
   says which parts are put on an element, and a mover may call the optional `riders` in place of `take`
   to get what goes along piece by piece (`WalkRider`: `mesh`, `ride`). A readout's optional `key` says where the
   use key shows so it doesn't cover the value. `viewer.walk_mover` and `kernel.usable_source` stay v1.
+- 1.42.0, additive. A diagram layout's closed `polyline` or `circle` item takes `fill: "black"`
+  beside `"solid"` (grey) and `"mask"` (paper), for a flow arrow, a junction dot or a closed valve.
+  A layout that uses it asks for `^1.42.0`; an older host has no black fill to draw.
 - 1.41.0, additive. `NetworkAdapterItem.surfaces` optionally supplies the network's
   default finishes for shaded views, 3D and mesh exports. Register named `groups`
   with a label, RGB color, roughness, metalness and optional opacity, and with
@@ -1352,6 +1355,7 @@ own words. Every name is trade-neutral.
 - 1.13.0: round 15.
 - 1.14.0: IFC occurrence subtypes and synthetic-object placement.
 - 1.18.0: joints and IFC pieces of an assembled part.
+- 1.42.0: a black fill for diagram layouts.
 - 1.41.0: network surface defaults across print, 3D and export.
 - 1.40.0: linear geometry and derived IFC occurrence parameters.
 - 1.39.0: swept disks, translucent solids and IFC occurrence attributes.
