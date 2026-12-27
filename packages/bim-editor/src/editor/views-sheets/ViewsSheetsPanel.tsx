@@ -330,7 +330,7 @@ export function ViewsSheetsPanel({ model, canEdit, blockedReason, open, onOpen, 
         return { ...b, folders: [...folders], direct: ordered[0]?.items ?? [], subgroups: ordered.length > 1 ? ordered : null }
       })
   }, [model, visibleViews, viewGroupBy, sheetNumberOf, sortViews, effectivePropsOf])
-  // Natural sheet-number order, the same everywhere sheets are listed. A sheet's stored `sortOrder` does not reorder this list.
+  // Natural sheet-number order, the same everywhere sheets are listed. Only a sheet's `page_order` field changes it; a stored `sortOrder` does not.
   const sheets = useMemo(() => sheetsByNumber(index?.sheets ?? []), [index])
   const sheetGroups = useMemo(() => {
     const labelOf = (s: Sheet): string => sheetGroupLabel(s.props?.group, s.props?.discipline, s.number)
