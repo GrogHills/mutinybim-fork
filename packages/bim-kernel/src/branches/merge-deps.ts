@@ -11,9 +11,13 @@
  * receiving side still stands on (`targetOf`). Cost: the changed set, what it
  * names and its connections; never a model scan.
  */
+import { catalogRecordUses } from "../catalog/record-uses";
+import { sameCanonicalJson } from "../canonical";
 import { serviceNeighbours } from "../connections/links";
 import { projectAssetRecordRefs } from "../materials/record-refs";
 import { networkOf } from "../network";
+import { addonSetupId, setupIdsNeeded, turnsOnSetup } from "../organization/setup";
+import { meshFileIdsOf } from "../part-model/mesh-file";
 import { linksOf } from "../routing/geometry";
 import { routingNeighbours } from "../routing/validate";
 import { isLiveElement } from "../store";
@@ -21,7 +25,7 @@ import { storedSliderParentRef } from "../straight-slider";
 import type { BimElement, Connection, ElementId, ModelState } from "../types";
 import { asElementId } from "../types";
 import type { Viewport } from "../documents";
-import { MODEL_SETTINGS_DISCIPLINE, type LandingGroup, type LandingPlan, type MergeConflict, type MergePart, type PartVerdict, type PartWait } from "./merge-types";
+import { MODEL_SETTINGS_DISCIPLINE, MODEL_SETTINGS_MERGE_ID, type LandingGroup, type LandingPlan, type MergeConflict, type MergePart, type PartVerdict, type PartWait } from "./merge-types";
 
 export interface DependencyContext {
   /** Connections of an element on the branch head (the topology index). */
@@ -31,6 +35,16 @@ export interface DependencyContext {
    * Absent: only what the branch's records need is ordered, not what a removal would strand.
    */
   targetOf?(id: ElementId): BimElement | null;
+  /**
+   * Changed elements a conflict holds back, with their branch records. They
+   * land nothing here: they are read only so that a moved wall and the parts
+   * mounted on it still wait for each other.
+   */
+  readonly conflicted?: ReadonlyMap<ElementId, BimElement | null>;
+  /** Legacy add-on pins on the receiving side, before incoming setup edits. */
+  readonly targetSettings?: Pick<ModelState["settings"], "packs"> | undefined;
+  /** Add-ons the merge's model settings turn on, by the id their switch would have (`addonsPinnedBy`). */
+  readonly addonsInSettings?: readonly string[];
   /** A pack's own references, beyond the generic ones. */
   extraRefsOf?(el: BimElement): readonly ElementId[];
 }
@@ -87,12 +101,13 @@ function namedElements(el: BimElement): ElementId[] {
 /**
  * What a record stands on: its host, type, system and level, what it tags,
  * measures or is planned for, the guide its saved slider travels on, the
- * level its placement, anchor or partition names, and the project materials and layer sets it names. Paper references (a markup's sheet, a tag's view) are left out: the
+ * level its placement, anchor or partition names, the project materials and layer sets it names, and the stored files a type is drawn from. Paper references (a markup's sheet, a tag's view) are left out: the
  * kernel keeps such a record and reports it as orphaned (#1180), so a merge
  * does the same.
  */
 export function mergeReferencedIds(el: BimElement): ElementId[] {
   const out = new Set(hostRefs(el));
+  if (el.kind === "view" && el.props?.markerLevelId) out.add(asElementId(el.props.markerLevelId));
   if (el.kind === "part" && el.supportedRunId) out.add(el.supportedRunId);
   const guide = el.kind === "part" ? idAt(storedSliderParentRef(el), "partId") : null;
   if (guide) out.add(guide);
@@ -118,6 +133,7 @@ export function mergeReferencedIds(el: BimElement): ElementId[] {
   // A partition names its level by id (or, on older records, by name: a name never matches a removed id).
   if (el.partition?.level) out.add(asElementId(el.partition.level));
   for (const id of projectAssetRecordRefs(el)) out.add(id);
+  if (el.kind === "part_type") for (const id of meshFileIdsOf(el.definition)) out.add(id);
   out.delete(el.id);
   return [...out];
 }
@@ -189,6 +205,31 @@ function changedPorts(before: BimElement, after: BimElement, bind: (other: Eleme
   }
 }
 
+/**
+ * Each part mounted on a wall on the receiving side whose wall the branch
+ * moved, when the branch changed the mount too. Landing the wall alone carries
+ * that part from its old station and pulls on the runs joined to it, though
+ * the branch kept it exactly where it was, removed it or took it off the wall.
+ * `stays`: the branch still has the part on the wall, so it needs the wall's new line as well.
+ */
+function* mountsOnMovedWalls(
+  records: ReadonlyMap<ElementId, BimElement | null>,
+  conflicted: ReadonlyMap<ElementId, BimElement | null> | undefined,
+  targetOf: (id: ElementId) => BimElement | null,
+): Generator<{ readonly part: ElementId; readonly wall: ElementId; readonly stays: boolean }> {
+  for (const [id, record] of [...records, ...(conflicted ?? [])]) {
+    const before = liveOrNull(targetOf(id));
+    if (before?.kind !== "part" || before.host?.kind !== "wall_face") continue;
+    const after = liveOrNull(record);
+    const stays = after?.kind === "part" && after.host?.kind === "wall_face" && after.host.elementId === before.host.elementId;
+    if (stays && sameCanonicalJson([before.host, before.position], [after.host, after.position])) continue;
+    const wall = asElementId(before.host.elementId);
+    const was = liveOrNull(targetOf(wall)), now = liveOrNull(records.get(wall) ?? conflicted?.get(wall));
+    if (was?.kind !== "wall" || now?.kind !== "wall") continue;
+    if (!sameCanonicalJson([was.start, was.end, was.thickness], [now.start, now.end, now.thickness])) yield { part: id, wall, stays };
+  }
+}
+
 const liveOrNull = (el: BimElement | null | undefined): BimElement | null => (el && isLiveElement(el) ? el : null);
 
 /**
@@ -202,10 +243,13 @@ const liveOrNull = (el: BimElement | null | undefined): BimElement | null => (el
  * and no longer does on the branch: landing the removal first would strand
  * that record. A joint stored on both ends that the branch made or cut binds
  * both ends. A joint both sides already have binds nothing new, so either
- * end can still land alone.
+ * end can still land alone. A wall and a part mounted on it bind both ways
+ * when the branch moved both, also when a conflict holds one of them back. A
+ * moved wall waits for a part the branch removed or took off it.
  */
 export function mergeDependencies(records: ReadonlyMap<ElementId, BimElement | null>, ctx: DependencyContext): Map<ElementId, ElementId[]> {
   const deps = new Map<ElementId, Set<ElementId>>();
+  const pinned = new Set(ctx.targetSettings?.packs?.map((p) => addonSetupId(p.id)));
   const add = (from: ElementId, to: ElementId) => {
     if (from === to || !records.has(to)) return;
     const on = deps.get(from);
@@ -219,6 +263,18 @@ export function mergeDependencies(records: ReadonlyMap<ElementId, BimElement | n
     // Require the same physical supports that a removal would otherwise strand.
     const needs = new Set(record ? [...recordRefs(record), ...mergeReferencedIds(record), ...(ctx.extraRefsOf?.(record) ?? [])] : []);
     for (const ref of needs) if (!inPlace(ref)) add(id, ref);
+    // A discipline or an add-on the same merge turns on goes first: the receiving side refuses what it doesn't know yet.
+    for (const name of record ? setupIdsNeeded(record) : []) {
+      const setup = asElementId(name);
+      const activated = turnsOnSetup(records.get(setup));
+      const newlyPinned = ctx.addonsInSettings?.includes(name);
+      if (!activated && !newlyPinned) continue;
+      // A live switch takes precedence over an older settings pin, even when off.
+      const target = liveOrNull(ctx.targetOf?.(setup));
+      if (target ? turnsOnSetup(target) : pinned.has(name)) continue;
+      if (newlyPinned) deps.set(id, (deps.get(id) ?? new Set()).add(MODEL_SETTINGS_MERGE_ID));
+      if (activated) add(id, setup);
+    }
     for (const c of ctx.connectionsOf(id)) {
       const other = c.a.elementId === id ? c.b.elementId : c.a.elementId;
       add(id, other);
@@ -242,8 +298,41 @@ export function mergeDependencies(records: ReadonlyMap<ElementId, BimElement | n
     for (const other of now) if (!was.has(other)) bind(other);
     if (target && record && was.size && now.size) changedPorts(target, record, bind);
   }
-  if (ctx.targetOf) placementDependencies(records, ctx.targetOf, add);
+  if (ctx.targetOf) {
+    const wait = (from: ElementId, on: ElementId) => deps.set(from, (deps.get(from) ?? new Set()).add(on));
+    for (const { part, wall, stays } of mountsOnMovedWalls(records, ctx.conflicted, ctx.targetOf)) {
+      wait(wall, part);
+      if (stays) wait(part, wall);
+    }
+    placementDependencies(records, ctx.targetOf, add);
+    catalogDependencies(records, ctx.targetOf, add);
+  }
   return new Map([...deps].map(([id, on]) => [id, [...on]]));
+}
+
+/** Follow the catalog row's own name matching in both directions. A use needs its new
+ * record first. A removal needs the changes that release the old name first. */
+function catalogDependencies(records: ReadonlyMap<ElementId, BimElement | null>, targetOf: (id: ElementId) => BimElement | null | undefined, add: (from: ElementId, to: ElementId) => void): void {
+  const added: BimElement[] = [];
+  const removed: BimElement[] = [];
+  for (const [id, written] of records) {
+    const next = liveOrNull(written);
+    if (next && next.kind !== "service_catalog") continue;
+    const target = liveOrNull(targetOf(id));
+    if (next && !target) added.push(next);
+    if (!next && target?.kind === "service_catalog") removed.push(target);
+  }
+  if (!added.length && !removed.length) return;
+  const before: Record<string, BimElement> = {};
+  const after: Record<string, BimElement> = {};
+  for (const [id, written] of records) {
+    const target = removed.length ? liveOrNull(targetOf(id)) : null;
+    if (target) before[id] = target;
+    const next = added.length ? liveOrNull(written) : null;
+    if (next) after[id] = next;
+  }
+  for (const record of added) for (const user of catalogRecordUses(record, after)) add(user, record.id);
+  for (const record of removed) for (const user of catalogRecordUses(record, before)) add(record.id, user);
 }
 
 /**

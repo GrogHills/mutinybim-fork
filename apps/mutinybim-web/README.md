@@ -204,6 +204,7 @@ All optional; read once at start.
 | `MUTINYBIM_WEB_MAIL_URL` | none | The SMTP server, with its sign-in: `smtps://user:password@smtp.example.com:465`, or `smtp://…:587`, which must upgrade with STARTTLS unless the server is this computer. It holds a password, so set it as a secret (for example `fly secrets set`), never in a file. Required when mail is on. |
 | `MUTINYBIM_WEB_MAIL_FROM` | none | The sender, such as `MutinyBIM <no-reply@app.example.com>`. Required when mail is on. The startup log shows only its domain. |
 | `MUTINYBIM_WEB_UPLOAD_BACKEND` | unset | Stable backend ID for [optional hosted uploads](#optional-hosted-uploads). |
+| `MUTINYBIM_WEB_FIGURE_LISTS` | none | Your own lists of people and other figures scripts may place by name: JSON files, by commas. See [Offer figures by name](../../docs/OFFERED-FIGURES.md). |
 | `MUTINYBIM_WEB_STORAGE` | `disk` | Set to `s3` for a [private bucket](#private-bucket). |
 | `MUTINYBIM_WEB_RENDER_URL` | none (renders on this machine) | A [render machine](#render-machine) for presentation renders, such as `http://mutinybim-render.flycast`. |
 | `MUTINYBIM_WEB_RENDER_SECRET` | none | The secret this app and its render machine share: 32+ random characters, set as a secret on both. With only one of the two set, every render is refused in words that say which is missing; the server still starts. |
@@ -705,9 +706,9 @@ retention and removal in its own backend.
 #### Managed storage and IFC references
 
 The hosted Fly configuration sets `MUTINYBIM_WEB_UPLOAD_BACKEND=managed-v1`.
-Apply every web migration, through `20261227000000_model_mesh_files.sql`, before
-deploying. Without the last one everything works except storing imported 3D
-shapes, and the log says so at startup. Configure Supabase Postgres and Auth as
+Apply every web migration, through `20261227000001_model_files_together.sql`,
+before deploying. Without the last two everything works except storing imported
+3D shapes, and the log says so. Configure Supabase Postgres and Auth as
 above. The server uses its
 existing Supabase secret to provision and verify a private `mutinybim-files`
 bucket at startup and retry on first write. No client receives this secret. Do not grant direct
@@ -1023,8 +1024,20 @@ a container platform with volumes), not a serverless host. One process serves
 everything; run one copy per data folder. The script box needs a Linux kernel
 that lets an ordinary user make namespaces (Fly.io machines are expected to; the start-up log says either way. Docker's
 default seccomp profile doesn't, so a plain `docker run` reports scripts off).
-Size the machine for the app (3 GB) plus about 1.2 GB per script running at
+Size the machine for the app (4.5 GB at most) plus about 1.2 GB per script running at
 once: 8 GB for the default two.
+
+**Open models.** A model is read from its file on first use and held in memory
+while a page or an assistant is on it. Five minutes after the last use it is let
+go, once its file holds every change, and read again when next asked for. Above
+60 % of the heap's limit (`NODE_OPTIONS`, 4.5 GB in `fly.toml`), models nobody
+has used for 90 seconds go at once, the one used longest ago first. When a large
+model is waiting for room, or the heap is 90 % full, the 90 seconds don't count.
+Files over 8 MB are read one
+after another. A large one that doesn't fit waits up to 20 seconds, and then the
+page or assistant hears that the server is full. The log says when a model is
+let go, when memory fills up and when a model is refused, with sizes and counts
+only. The limits are in `src/open-models.ts`.
 
 Model creation stages and flushes the starter file before publishing a
 hard link on the same volume. Linux also syncs the staging and model
@@ -1173,13 +1186,43 @@ memory.
 - **Access** is checked here, in the web process: before linked plans are
   read, and again before each file is stored. A cancelled run stops its
   drawing. An export the person approved carries on.
-- **Memory.** At most 4 GB for drawings beside the web process's own 3 GB
-  heap on the 8 GB machine, and only while two heavy runs draw at once (the
-  whole Showcase campus in 3D takes about 0.9 GB). If the machine still runs
-  short, Linux ends a drawing's process before the web process.
+- **Memory.** Drawings share one [budget](#memory-for-other-processes) with
+  every other process this server starts. A picture takes 1 GB of it to start,
+  a print 1.5 GB, and either can grow to 2 GB (the whole Showcase campus in 3D
+  takes about 0.9 GB). Waiting for that is part of a run's time. If the machine
+  still runs short, Linux ends a drawing's process before the web process.
 - **Between runs** a process stays loaded for two minutes, because loading
-  takes about 3 s. It is given the model for one job and none of the app's
+  takes about 3 s. It keeps at most 1 GB, and ends at once when other work
+  needs that memory. It is given the model for one job and none of the app's
   secrets.
+
+### Memory for other processes
+
+Drawings, linked plans and surfaces, IFC conversions and scripts in this
+machine's own box each run in a process of their own, with a limit of its own.
+Added up, those limits are more than the machine has. So all of them share one
+budget (`packages/bim-mcp/src/child-memory.ts`): what is left of the machine
+after the web process's heap limit and 0.5 GB to spare, 2.25 GB at least.
+
+- **Work takes its share before its process starts**, and gives it back when
+  the process has ended, not when it is told to end. The share grows with the
+  process and counts all it holds, for a script the whole box. Only Linux says
+  how much that is.
+- **Work that doesn't fit waits.** People's requests go first, then background
+  work (the small pictures of models, and a branch's checks), each in the order
+  it came. Background work that keeps someone waiting for 5 s is stopped and
+  runs again later. A run that finds no room in its time is refused: "The
+  server is short of memory for this right now. Try again in a minute."
+- **When processes grow past the budget together**, a loaded process that is
+  doing nothing ends first, then background work, then the request started
+  last, then a script. An IFC conversion can take minutes, so it is stopped
+  only when nothing else is left to stop. Its own size alone never stops it.
+- **Not counted:** the short check at the start that the script box is sealed,
+  the build of the small scripts for a few pages, and presentation renders that
+  run on this machine, which are threads of the web process.
+- **In the log**, each of these is one line that starts with `[mutinybim] short
+  of memory:` and says which it was, how much memory the machine had free and
+  what the processes held. It never names a model or a person.
 
 ### A branch's checks
 
@@ -1192,9 +1235,10 @@ waited 2 to 6 s meanwhile and the longest 8 to 23 s. With the checks apart,
 half of them take 15 ms or less. Comparing the branch with its parent is still
 the web process's own work, and holds it for up to 3 s on a branch that size.
 
-- **Memory.** Checks add nothing to the 4 GB above. They take the place of a
-  print, so one or the other runs, beside one picture at most. That made-up
-  branch takes 0.9 to 1.2 GB. They also give way: they don't start unless the machine has
+- **Memory.** Checks take the place of a print, so one or the other runs,
+  beside one picture at most. That made-up branch takes 0.9 to 1.2 GB. They are
+  background work in the [budget](#memory-for-other-processes). They also give
+  way to the machine: they don't start unless the machine has
   3 GB free (2 GB for them and 1 GB to spare), or 2 GB for a branch that changes
   at most 100 elements and 25 sheets (measured at 0.65 to 0.8 GB). They stop if
   less than 1 GB is left, whatever took it. The answer is then "The server is
@@ -1480,6 +1524,7 @@ four uploads can be in flight per process. Busy clients receive 429.
 | --- | --- |
 | `src/server.ts` | Starts the app. |
 | `src/app.ts` | Routes, forms, sessions, sharing, the editor routes and the model server socket. |
+| `src/offer-files.ts` | Operator command that stores the files of the people offered by name (`npm run web:offer-files`). |
 | `src/admin.ts` | Operator commands (`npm run web:reset-password`, `npm run web:confirm-email`). |
 | `src/mailer.ts` | The `Mailer` interface, the fixed plain-text email templates and the SMTP transport (Nodemailer). |
 | `src/config.ts` | The settings above. |
@@ -1566,9 +1611,9 @@ file and does not use this route.
 
 The owner can let people without an account walk, play and talk in a building. In the editor, choose **Meet**, then **Invite guests** in the meeting panel, and send the link. It opens the session you are in, Main or a branch. A guest types a name and lands in the same 3D model and the same walk as everyone else, in the project's meeting.
 
-- **What a guest gets.** A copy of the building made for walking: its 3D shapes and parts, hidden ones too, how they move, and the names shown while walking (on doors and other things people can use, and on avatars). If the view they start in has a game, they get that too, with its rules, roles and words, but no sound at a web address: they hear nothing there, and the panel says how many. It has no sheets, notes, schedules, costs, people or addresses. The only files a guest can have are the exact shapes of imported objects in that copy. Their page asks for each one at `/api/walk/shape` after the building is on screen, and only while they are in it. A painted surface shows without any picture file laid on it. Whatever nobody has said how to share is left out and counted, and the panel tells the owner. A guest can keep their copy. Ending the link can't take it back.
-- **What a guest can do.** Walk, use doors and other things, drive, play the view's game in the same round as everyone else, talk, chat and follow. The model server refuses everything else in one place, `packages/bim-sync/src/guests/protocol.ts`. An edit you make while they walk reaches them.
+- **What a guest gets.** A copy of the building made for walking: the 3D shapes and parts that the view they start in shows, and those that the view of each game shows, how they move, and the names shown while walking (on doors and other things people can use, and on avatars). What every one of those views hides stays in the project, whether it is hidden by itself, or by its category, group, phase, level or crop box. When you hide something or show it, guests lose it or get it right then. Something hidden still goes when what they see needs it: the wall a door is in, a door that makes a hole in a wall, and whatever a game names. A lamp that is hidden still lights the building, as it does for members: a guest gets where its light is, how it shines and whether it is on, and nothing else of the lamp. What only one game's view shows is drawn only while they play that game, but it is in their copy all the time. They get every game saved on a 3D view, except on somebody's own working view, with its rules, roles and words, but no sound at a web address: they hear nothing there, and the panel says how many. It has no sheets, notes, schedules, costs, people or addresses. The only files a guest can have are the exact shapes of imported objects in that copy. Their page asks for each one at `/api/walk/shape` after the building is on screen, and only while they are in it. A painted surface shows without any picture file laid on it. Whatever nobody has said how to share is left out and counted, and the panel tells the owner. A guest may keep what they've been sent. Hiding it later or ending the link can't take that back.
+- **What a guest can do.** Walk, use doors and other things, drive, play any of the games in the same round as everyone else, talk, chat and follow. The model server refuses everything else in one place, `packages/bim-sync/src/guests/protocol.ts`. An edit you make while they walk reaches them.
 - **How long.** Two hours, or two more each time the owner presses **Keep open** or copies the link again while someone who can edit or view the model has it open. Guests stay where they are. **End link** ends it at once, and so does merging or closing the branch, deleting the model or restarting the server. Links are held in memory, so keep one host process for each model. A link holds 32 guests, and up to 6 of them get a place in the meeting at once. The others walk and play without voice until a place is free.
 - **Taking someone out.** Removing a guest from the meeting puts them out of the building too, and the link lets nobody else in. Copy a new one to invite more people. Guests type their own names and nobody checks them, so they always say "guest". Never use one to approve anything.
 - **Voice.** It is encrypted as it is for members ([CRYPTOGRAPHY.md](../../docs/CRYPTOGRAPHY.md#exception-project-meeting-voice)). With a relay ([Meetings](#meetings)), a guest and the people they talk to never learn each other's internet address. Without one, voice connects browsers directly, and the pages say so.
-- **Where they start.** The 3D view the owner has open, else a view with the ID `guest-start` (`rendering.walkthroughPreset` can make one), else the 3D model as everyone opens it.
+- **Where they start.** The 3D view the owner has open, else a view with the ID `guest-start` (`rendering.walkthroughPreset` can make one), else the 3D model as everyone opens it. A link tied to a view stops sending copies if the view disappears, becomes private or loses its template. Choose a shared 3D view and open a new link. While a link is open, copying it from a plan or a sheet gives the same link. Copying it from another 3D view is refused, so nobody shares one view and sends another: end the link first.

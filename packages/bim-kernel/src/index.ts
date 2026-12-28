@@ -93,17 +93,22 @@ export * from "./drawing/title-block-fit";
 export * from "./project-parameters";
 export * from "./project-publication";
 export * from "./construction/calendar-review";
+export * from "./construction/stage-at";
 export * from "./annotation/keynotes";
 export * from "./annotation/keynote-consistency";
 export * from "./drawing/insulation";
+export * from "./drawing/fitting-insulation-shell";
 export { FaceIndex, planeOf, sectionProjector, signedArea, splitHidden, type Face, type ProjPoint } from "./drawing/projection";
 export * from "./crop";
 export * from "./view3d";
+export { closestSegmentPair3, convexFaceDistance3, sweepContact3 } from "./segment-distance3";
+export { firstSegmentGap3 } from "./polygon-clip3";
 export * from "./walk/place";
 export * from "./walk/aisles";
 export * from "./walk/words";
 export * from "./walk/word-point";
 export * from "./walk/areas";
+export * from "./walk/carry";
 export * from "./walk/game";
 export * from "./walk/bind";
 export * from "./walk/sight";
@@ -150,6 +155,7 @@ export * from "./routing/fitting-commands";
 export * from "./selection-scopes";
 export * from "./routing/stretch-commands";
 export * from "./routing/route-angles";
+export * from "./routing/orthogonal-paths";
 export * from "./routing/pipe/turn-angles";
 export * from "./routing/fitting-follow";
 export * from "./routing/pipe/specs";
@@ -237,8 +243,9 @@ export * from "./part-model/behaviors";
 export * from "./part-model/behavior-point";
 export * from "./part-model/drive";
 export * from "./part-model/drive-follow";
+export * from "./part-model/lean";
 export * from "./part-model/load";
-export { WALK_LETTERS, WALK_LIGHT_KEY } from "./walk/keys";
+export { WALK_INSIDE_KEY, WALK_LETTERS, WALK_LIGHT_KEY } from "./walk/keys";
 export * from "./walk/hearing";
 export * from "./walk/mark";
 export * from "./part-model/interactions";
@@ -247,11 +254,13 @@ export * from "./use/usable";
 export * from "./play/face";
 export { sentOf, type Decided } from "./play/named";
 export { neverSeen } from "./play/values";
+export { playDisplayContext } from "./play/shown";
+export { GuestViewUnavailable } from "./play/shown";
 export { PLAY_MODEL_ID, makePlayCopy, playCopy, playStartView, updatePlayCopy, type PlayChange, type PlayCopy, type PlayLeftOut } from "./play/copy";
 export * from "./use/settings";
 export * from "./use/ride-schema";
 export * from "./use/ride";
-export { ReadIndex, readingKinds, withElementReads, type ElementReads } from "./elements/reads";
+export { directReadsInPass, notingReads, ReadIndex, readingKinds, withElementReads, type ElementReads } from "./elements/reads";
 export * from "./part-model/avatar";
 export * from "./part-model/avatar-gait";
 export { avatarSteps } from "./part-model/avatar-cycle";
@@ -259,6 +268,8 @@ export { AvatarFooting, groundTouch, type BodyPoints, type GroundTouch } from ".
 export { AvatarReach, type HeldPoint, type HeldPoints } from "./part-model/avatar-reach";
 export * from "./spatial";
 export * from "./commands/spatial";
+export * from "./anchor-points";
+export * from "./anchor-points-sheet";
 export * from "./annotation/callouts";
 export * from "./annotation/grid-heads";
 export * from "./drawing/polygon-clip";
@@ -277,7 +288,7 @@ export * from "./spaces";
 export { previewWallGapRepair, type WallGapEnd, type WallGapRepairPreview } from "./spaces/wall-gap-repair";
 export * from "./surfaces";
 export * from "./placement/slab-edge-thickening";
-export { flatSlabTopOffsetMm, footprintOverOpening, slabIsSloped, slabSlopeGradient, slabTop, slabTopAt, slabTopRange, type FootprintOverOpening, type SlabTop } from "./placement/slab-top";
+export { flatSlabTopOffsetMm, footprintOverOpening, inSlabOpening, slabIsSloped, slabSlopeGradient, slabTop, slabTopAt, slabTopRange, type FootprintOverOpening, type SlabTop } from "./placement/slab-top";
 export * from "./blocks";
 export * from "./questions";
 export * from "./submittals";
@@ -299,9 +310,11 @@ export { ceilingBody, slabEdgeBodies } from "./drawing/layer-bodies";
 export * from "./commands/copy-to-levels";
 export * from "./qto/types";
 export * from "./qto";
+export * from "./commissioning";
 export * from "./drawing/issue-variants";
 export * from "./drawing/deliverable-matrix";
 export * from "./drawing/deliverable-approval";
+export * from "./drawing/record-set";
 export * from "./drawing/phase-readiness";
 // Authoring helpers for add-ons: field-provider writers and readers, form-schedule grids, room-outline geometry.
 export { pushTo } from "./collections";
@@ -334,6 +347,7 @@ export * from "./spaces/nesting";
 export * from "./spaces/separators";
 export * from "./spaces/boundary-facts";
 export * from "./spaces/similar-spaces";
+export * from "./spaces/space-assemblies";
 export * from "./export/ifc-relation-point";
 export * from "./connections/connector-faces";
 export * from "./catalog/connection-field-point";
@@ -353,8 +367,10 @@ export * from "./datums/rows";
 export { REFERENCE_PLANE_KIND, isReferencePlane, referencePlaneLabel, type ReferencePlane as DatumReferencePlane } from "./datums/reference-plane";
 export * from "./datums/grid-labels";
 export * from "./datums/layout-points";
+export * from "./datums/site-zones";
 export * from "./datums/grid-curve";
-export { createCommandSchemas, CREATE_COMMAND_TYPES, isCreateCommand, type CreateCommand } from "./elements/create";
+export { PLACEMENT_MAX_OFFSET_MM } from "./placement/geometric";
+export { CREATE_MAX_BASE_OFFSET_MM, ELEMENT_LABEL_MAX_LENGTH, createCommandSchemas, CREATE_COMMAND_TYPES, isCreateCommand, type CreateCommand } from "./elements/create";
 export { wallEndAttachmentContact, lineJoinsOf, lineMeetingsOf, type EndMeeting, type FaceMeeting, joinsChangeNothing, joinLinesNear, JOIN_TOLERANCE_MM, type LineJoins, type WallEndAttachmentContact } from "./joins/solve";
 export { WALL_JOIN_ROW, JOIN_PRIORITY_KEY } from "./joins/rows";
 export { lineJoinPlanGraphics } from "./joins/plan";
@@ -419,6 +435,7 @@ export * from "./analysis";
 export * from "./analysis/weather-asset";
 export * from "./requirements/scenario";
 // Generic 1D/2D piecewise-linear lookup tables (`TableLookup`).
+export * from "./math/stretches";
 export * from "./math/table-lookup";
 export { geometryAt } from "./math/geometry-index";
 export * from "./math/complete-sum";
@@ -429,7 +446,7 @@ export * from "./diagrams/schematic-glyphs";
 // Generic 3D swept-disk geometry (filleted 3D polylines -> watertight tube meshes).
 export {
   type SweptDiskArc, type SweptDiskPath, validSweptDiskRadii, type SweptDiskMesh,
-  type SweptDiskTessellationOptions, sweptDiskArcs, sweptDiskBends, sampleSweptDiskCenterline,
+  type SweptDiskTessellationOptions, type SweepChord, sweptDiskChords, sweptDiskArcs, sweptDiskBends, sampleSweptDiskCenterline,
   sweptDiskPathLengthMm, sweptDiskBoundsMm, tessellateSweptDisk,
 } from "./math/swept-disk";
 // Generic 3D infrastructure alignment geometry (clothoids, vertical curves, cant, linear placements).
@@ -462,6 +479,7 @@ export { recordValidityOf, registerBedrockRelianceSources } from "./validity/rec
 export * from "./coordination/technical-room-fit";
 export * from "./coordination/element-removals";
 export * from "./coordination/register-crosswalk";
+export * from "./coordination/pcf-reference";
 // Field-level 3-way merge, conflict resolution & command/proposal rebase primitives.
 export { hasMergeResolutionValue, MAX_MERGE_RESOLUTIONS, MAX_MERGE_INTO_CHOICES, mergeIntoResolutionsInputSchema, mergeResolutionInputSchema, mergeResolutionsInputSchema } from "./branches/merge-types";
 export { expandMergeIntoResolutions, groupedKeepRefusal, type ExpandedMergeIntoResolutions } from "./branches/merge-into";
@@ -493,20 +511,24 @@ export * from "./coordination/native-subsystems";
 // Shared revision-carried 3D spatial occlusion, convex visibility culling & surface-material index.
 export * from "./spatial-occlusion";
 export * from "./sightline";
+export * from "./through";
 // Paths of travel across a level: the bodies in a height band, and routes past them checked exactly.
 export * from "./circulation";
+export { kindBodyBox, kindHasBody } from "./drawing/solids";
 // Active model-level jurisdiction & code_of_record.<domain> determination reader.
 export { readActiveCodeAdoptions, recordedModelCode, type ActiveCodeAdoption, type ModelCodeAdoptionRecords } from "./basis/code-adoptions";
 export {
-  isPlanOutlineCorners, samePlanBoundary, outlineProblem as planOutlineProblem, unionPolygons as unionPlanOutlines, unionRegion as unionPlanRegion,
+  isBentOutlineCorners, isPlanOutlineCorners, outlineChords, type OutlineCorner, samePlanBoundary, outlineProblem as planOutlineProblem, unionPolygons as unionPlanOutlines, unionRegion as unionPlanRegion,
   containsPoint as planOutlineContains, SNAP_MM as PLAN_OUTLINE_SNAP_MM,
   OUTLINE_MIN_VERTICES as PLAN_OUTLINE_MIN_VERTICES, OUTLINE_MAX_VERTICES as PLAN_OUTLINE_MAX_VERTICES,
   MIN_AREA_MM2 as PLAN_OUTLINE_MIN_AREA_MM2, type UnionResult as PlanUnionResult, type RegionResult as PlanRegionResult,
 } from "./placement/outline-union";
-export { areaConvexPieces, clipConvexHalfPlane, convexIntersectionArea, isConvexRing, signedPolygonArea, subtractPlanPrisms, type PlanPrism, type PlanPoint } from "./placement/area-pieces";
+export { planStock, splitStockLength, type StockInput, type StockPiece, type StockPlan, type StockStick } from "./stock/stock-plan";
+export { areaConvexPieces, clipConvexHalfPlane, convexIntersectionArea, forEachRingEdge, isConvexRing, signedPolygonArea, subtractPlanPrisms, type PlanPrism, type PlanPoint } from "./placement/area-pieces";
 export { joinPlanPieces, wholePlates } from "./placement/join-pieces";
 export { coverFace, type CoveredFace } from "./drawing/cap-triangles";
 export { areaRingsProblem, roundBore } from "./placement/area-holes";
+export { insetPlanOutline, type InsetResult as PlanInsetResult } from "./placement/outline-inset";
 export { fillPoints, type FillPoint, type FillPointsResult, type FillPointsSpec } from "./placement/fill-points";
 export { planAreaCoverage, planUnionAreaMm2, type PlanAreaCoverage } from "./placement/plan-coverage";
 export { convexPlanUnionRings, sweptPlanRings } from "./placement/convex-plan-union";

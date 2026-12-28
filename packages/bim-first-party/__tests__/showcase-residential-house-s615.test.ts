@@ -91,7 +91,7 @@ describe("Showcase S-615 to S-618: the house", () => {
     expect(pairs("struct.framing_cut_limits")).toEqual([`${ids.floorFraming} + ${ids.runs.duct}-s1`, `${ids.runs.drain}-s1 + ${ids.wallFraming[1]}`]);
     expect(pairs("struct.floor_framing_clash")).toEqual([`${ids.floorFraming} + ${ids.wallFraming[3]}`, `${ids.floorFraming} + ${ids.wallFraming[2]}`].sort());
     expect(pairs("struct.roof_framing_clash")).toEqual([`${ids.roofFraming} + ${ids.wallFraming[7]}`, `${ids.roofFraming} + ${ids.wallFraming[6]}`].sort());
-    // The shared service clash rule also names every run inside the framing, sized right or not.
+    // The shared clash rule no longer lists runs in the framing: what is left of it is two pipes through a wall drawn as one solid.
     expect([...new Set(found.map((f) => f.rule))].sort()).toEqual(["clash-hard", "struct.floor_framing_clash", "struct.framing_cut_limits", "struct.roof_framing_clash"]);
     expect(found.filter((f) => f.rule === "struct.roof_framing_clash").every((f) => f.message.includes("(post, 6x6)"))).toBe(true);
   });
@@ -156,8 +156,11 @@ describe("the sheets", () => {
     expect([...sections("governing_capacity"), ...sections("check_details")]).toEqual(sections("governing"));
     const metric = run(model, { type: "set_model_unit_system", unitSystem: "metric", expected: "imperial" } as Command);
     for (const m of [model, metric]) {
-      const { itemBounds } = buildSheetBaseScene(m, HOUSE_SHEETS.lists, { projectName: "Showcase" });
+      const { itemBounds, textBlocks } = buildSheetBaseScene(m, HOUSE_SHEETS.lists, { projectName: "Showcase" });
       const columns = ["bracing", "lumber", "checks", "details"].map((key) => itemBounds![`calc-s615-${key}`]!);
+      const note = textBlocks!.find(b => b.itemId === "note-s615-lists")!;
+      for (const box of columns.slice(0, 2)) expect(box.y + box.h).toBeLessThan(note.origin.y);
+      expect(sheetProof(m, HOUSE_SHEETS.lists).findings.filter(f => f.ids.includes(note.itemId))).toEqual([]);
       for (const [i, box] of columns.entries()) {
         expect(box.h).toBeGreaterThan(0);
         expect(box.y + box.h).toBeLessThan(597);
@@ -196,7 +199,7 @@ describe("the sheets", () => {
     expect(why("metric")).not.toMatch(/\d in\b(?!, 16 ga)/);
   });
   it("give a guest nothing about loads, products or codes", () => {
-    const guest = playCopy(model).model;
+    const guest = playCopy(model, HOUSE_VIEWS.threeD).model;
     const records = [ids.transfer, ids.lateral, ids.bracing, ids.connectors, ids.fireBlocking, ids.floorFraming, ids.roofFraming, ...ids.wallFraming];
     expect(JSON.stringify(records.map((id) => guest.elements[id]))).not.toMatch(/Synthetic|HU210|IRC|SDPWS/);
   });
@@ -212,12 +215,12 @@ describe("the sheets", () => {
     ];
     const sets = [ids.lateral, ids.connectors, ids.fireBlocking, ids.floorFraming, ids.roofFraming, ids.bracing, ...ids.wallFraming];
     const drawn = (m: ModelState) => Object.fromEntries(sets.map((id) => [id, JSON.stringify(m.elements[id])]));
-    let now = house, copy = playCopy(house);
+    let now = house, copy = playCopy(house, HOUSE_VIEWS.threeD);
     const moved = new Set<string>(), stale: string[] = [];
     for (const [name, edit] of edits) {
       const next = run(now, edit);
       const changed = [...new Set([...Object.keys(now.elements), ...Object.keys(next.elements)])].filter((id) => now.elements[id] !== next.elements[id]);
-      const before = drawn(copy.model), fresh = drawn(playCopy(next).model);
+      const before = drawn(copy.model), fresh = drawn(playCopy(next, HOUSE_VIEWS.threeD).model);
       copy = updatePlayCopy(copy, next, changed)!.copy;
       const after = drawn(copy.model);
       for (const id of sets) { if (before[id] !== fresh[id]) moved.add(id); if (after[id] !== fresh[id]) stale.push(`${name}: ${id}`); }

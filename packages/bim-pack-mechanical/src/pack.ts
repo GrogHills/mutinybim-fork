@@ -43,7 +43,7 @@ import {
   STAGED_UNIT_CHART,
   UNIT_VENTILATION_CHART,
 } from "@permitzip/bim-pack-thermal";
-import { BUILTIN_LIBRARY_VERSION, guard, isDuctDesignCommand, ductDesignCommandSchemas, refuse, type BlockTableDef, type FieldProviderRow, type NetworkAdapterItem, type PackCommandDef, type PressureTargetRow, type TagFieldAliasRow, type TagStylePresetRow } from "@permitzip/bim-kernel";
+import { FIELD_RESOLVER_POINT, IFC_INSULATION_SHELL_FIELD_RESOLVER, BUILTIN_LIBRARY_VERSION, guard, isDuctDesignCommand, ductDesignCommandSchemas, refuse, type BlockTableDef, type FieldProviderRow, type NetworkAdapterItem, type PackCommandDef, type PressureTargetRow, type TagFieldAliasRow, type TagStylePresetRow } from "@permitzip/bim-kernel";
 import { mechanicalStarterPartTypeRows } from "./library/mechanical";
 import { MECHANICAL_MANIFEST } from "@permitzip/bim-kernel/packs";
 import { CLEARANCE_PURPOSE_POINT, CONNECTOR_FACE_POINT, CONNECTOR_END_TYPE_POINT, DETAIL_ASSEMBLY_POINT, DISCIPLINE_POINT, ELEMENT_KIND_POINT, FITTING_FAMILY_POINT, LIBRARY_ROWS_POINT, LINKED_PLAN_DISPLAY_POINT, LINKED_REFERENCE_POINT, LOAD_SECTION_POINT, MATERIAL_POINT, SERVICE_LINE_CODE_POINT, SERVICE_POINT, SYMBOL_POINT, type ClearancePurposeDef } from "@permitzip/bim-kernel";
@@ -53,6 +53,7 @@ import { CONFIGURE_RTU, RTU_CONTROL_KIND } from "./automation/controls";
 import { RTU_GRAPHS, RTU_LAYOUTS } from "./automation/drawings";
 import { CAPACITY_TABLE_GRAPH, CAPACITY_TABLE_LAYOUT } from "./automation/drawing-capacity-table";
 import { EXPORT_TARGET_POINT } from "@permitzip/bim-kernel/formats";
+import { EQUIPMENT_VIEWS_GRAPH, EQUIPMENT_VIEWS_LAYOUT } from "./diagrams/equipment-views";
 import { DUCT_CUT_LIST_GRAPH, DUCT_CUT_LIST_LAYOUT } from "./fabrication/drawing";
 import { DUCT_BLANKS_EXPORT_TARGET } from "./fabrication/export-target";
 import { DUCT_CUT_LIST_CATALOG_ROW } from "./fabrication/record";
@@ -64,13 +65,13 @@ import { MECHANICAL_DETAIL_SYMBOLS } from "./detail-symbols";
 import { MECHANICAL_DETAIL_ASSEMBLIES } from "./annotation/detail-assemblies";
 import { MECHANICAL_LINKED_PLAN_DISPLAY } from "./linked-plan-display";
 import { CALC_SHEET_POINT } from "@permitzip/bim-kernel/calc-sheets";
-import { DESIGN_OPTION_SHEET } from "@permitzip/bim-pack-thermal";
+import { DESIGN_OPTION_SHEET, DESIGN_VALUE_SHEET } from "@permitzip/bim-pack-thermal";
 import { MECHANICAL_LINKED_REFERENCE } from "./linked-reference";
 import { MECHANICAL_SCHEDULE_TEMPLATES } from "./schedules/templates";
 import { MECHANICAL_KEYNOTE_TABLES } from "./keynotes";
 import { ROUTE_CONSTRAINT_POINT } from "@permitzip/bim-kernel/rated-routes";
 import { MECHANICAL_AIR_LOAD_SECTION } from "./facets/air";
-import { COMBUSTION_SERVICES, TRANSFER_AIR_SERVICE, MECHANICAL_SERVICE_LINE_CODES, MECHANICAL_SERVICE_ROWS } from "./services/rows";
+import { COMBUSTION_SERVICES, STEAM_SERVICES, TRANSFER_AIR_SERVICE, MECHANICAL_SERVICE_LINE_CODES, MECHANICAL_SERVICE_ROWS } from "./services/rows";
 import { DUCT_FITTING_FAMILY_ROWS } from "./routing/duct-families";
 import { MECHANICAL_END_TYPES } from "./connections/end-types";
 import { MECHANICAL_KINDS, TERMINAL_AIRFLOW_COMMAND } from "./kinds";
@@ -248,6 +249,7 @@ const MECHANICAL_CLEARANCE_PURPOSES: readonly ClearancePurposeDef[] = [
 /** This add-on's contributions, in the order the transitional kernel pack and `bim-first-party` added them; then its calcs (the built-in order), lint rules and agent tools. */
 export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(DISCIPLINE_POINT, MECHANICAL_DISCIPLINES),
+  contribute(FIELD_RESOLVER_POINT, [IFC_INSULATION_SHELL_FIELD_RESOLVER]),
   contribute(CLEARANCE_PURPOSE_POINT, MECHANICAL_CLEARANCE_PURPOSES),
   contribute(NETWORK_ADAPTER_POINT, [ADAPTER]),
   contribute(EFFECT_SOURCE_POINT, [MECHANICAL_EFFECTS]),
@@ -267,7 +269,7 @@ export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(CONNECTOR_FACE_POINT, MECHANICAL_CONNECTOR_FACE_ROWS),
   contribute(ROUTE_CONSTRAINT_POINT, MECHANICAL_ROUTE_RULES),
   contribute(DESIGN_LIMIT_DEFAULT_POINT, MECHANICAL_DESIGN_LIMIT_DEFAULTS),
-  contribute(SERVICE_POINT, [...MECHANICAL_SERVICE_ROWS, ...COMBUSTION_SERVICES, TRANSFER_AIR_SERVICE]),
+  contribute(SERVICE_POINT, [...MECHANICAL_SERVICE_ROWS, ...COMBUSTION_SERVICES, TRANSFER_AIR_SERVICE, ...STEAM_SERVICES]),
   contribute(SERVICE_LINE_CODE_POINT, MECHANICAL_SERVICE_LINE_CODES),
   contribute(LOAD_SECTION_POINT, [MECHANICAL_AIR_LOAD_SECTION]),
   contribute(CONNECTOR_END_TYPE_POINT, MECHANICAL_END_TYPES),
@@ -291,8 +293,8 @@ export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(MEASURE_RULE_POINT, [MECHANICAL_MEASURE_RULE]),
   contribute(SCHEMATIC_ROLE_GLYPH_POINT, MECHANICAL_SCHEMATIC_GLYPHS),
   contribute(NETWORK_COUPLING_POINT, MECHANICAL_NETWORK_COUPLINGS),
-  contribute(DIAGRAM_GRAPH_POINT, [AIR_SCHEMATIC_GRAPH_ROW, HYDRONIC_SCHEMATIC_GRAPH_ROW, HVAC_SYSTEM_SCHEMATIC_GRAPH_ROW, ...RTU_GRAPHS, UNIT_OPERATION_GRAPH, CAPACITY_TABLE_GRAPH, DUCT_CUT_LIST_GRAPH]),
-  contribute(DIAGRAM_LAYOUT_POINT, [AIR_SCHEMATIC_LAYOUT_ROW, HYDRONIC_SCHEMATIC_LAYOUT_ROW, HVAC_SYSTEM_SCHEMATIC_LAYOUT_ROW, ...RTU_LAYOUTS, UNIT_OPERATION_LAYOUT, CAPACITY_TABLE_LAYOUT, DUCT_CUT_LIST_LAYOUT]),
+  contribute(DIAGRAM_GRAPH_POINT, [AIR_SCHEMATIC_GRAPH_ROW, HYDRONIC_SCHEMATIC_GRAPH_ROW, HVAC_SYSTEM_SCHEMATIC_GRAPH_ROW, ...RTU_GRAPHS, UNIT_OPERATION_GRAPH, CAPACITY_TABLE_GRAPH, DUCT_CUT_LIST_GRAPH, EQUIPMENT_VIEWS_GRAPH]),
+  contribute(DIAGRAM_LAYOUT_POINT, [AIR_SCHEMATIC_LAYOUT_ROW, HYDRONIC_SCHEMATIC_LAYOUT_ROW, HVAC_SYSTEM_SCHEMATIC_LAYOUT_ROW, ...RTU_LAYOUTS, UNIT_OPERATION_LAYOUT, CAPACITY_TABLE_LAYOUT, DUCT_CUT_LIST_LAYOUT, EQUIPMENT_VIEWS_LAYOUT]),
   contribute(EXPORT_TARGET_POINT, [DUCT_BLANKS_EXPORT_TARGET]),
   contribute(VIEW_GRAPHICS_POINT, [HVAC_PLAN_OVERLAY_ROW]),
   contribute(SYMBOL_POINT, MECHANICAL_DETAIL_SYMBOLS),
@@ -300,7 +302,7 @@ export const MECHANICAL_CONTRIBUTIONS: readonly ErasedContribution[] = [
   contribute(LIBRARY_ROWS_POINT, [...MECHANICAL_SCHEDULE_TEMPLATES, ...MECHANICAL_KEYNOTE_TABLES]),
   contribute(MATERIAL_POINT, MECHANICAL_MATERIALS),
   contribute(USABLE_SOURCE_POINT, [MECHANICAL_USABLES]),
-  contribute(CALC_SHEET_POINT, [DESIGN_OPTION_SHEET]),
+  contribute(CALC_SHEET_POINT, [DESIGN_OPTION_SHEET, DESIGN_VALUE_SHEET]),
 ];
 
 export const MECHANICAL_PACK: Pack = definePack(MECHANICAL_MANIFEST, MECHANICAL_CONTRIBUTIONS);

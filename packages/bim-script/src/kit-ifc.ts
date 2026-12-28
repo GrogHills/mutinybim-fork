@@ -1,7 +1,21 @@
-import { asElementId, readonlyElementValues, hostedOpenings, hostVoidsOf, keptProperty, keptSetsCurrent, keptSetsOf, meshFileBodies, meshFileBodyOf, meshFileInfoOf, roomBody, type BimElement, type IfcKeptSet, type IfcKeptValue, type ImportDecision, type MeshFileBounds } from "@permitzip/bim-kernel";
+import { asElementId, fittingInsulationShell, readonlyElementValues, hostedOpenings, hostVoidsOf, keptProperty, keptSetsCurrent, keptSetsOf, meshFileBodies, meshFileBodyOf, meshFileInfoOf, roomBody, type BimElement, type IfcKeptSet, type IfcKeptValue, type ImportDecision, type MeshFileBounds } from "@permitzip/bim-kernel";
 import { ScriptRunError, type ScriptContext } from "./context";
+import { globalIdOf, readRunFittings, type IfcRunFittingsRead } from "./ifc-reads";
 import { ScriptReadError, sliceHoldsAll } from "./slice";
 import { onWorking, sliceOf } from "./working";
+
+export interface IfcProfileRunRead {
+  readonly runId: string;
+  readonly ifcGlobalId: string | null;
+  readonly systemId: string;
+  readonly widthMm: number;
+  readonly heightMm: number;
+  readonly openWallMm: number | null;
+  readonly start: { readonly x: number; readonly y: number; readonly z: number };
+  readonly end: { readonly x: number; readonly y: number; readonly z: number };
+}
+
+export type { IfcRunFitting, IfcRunFittingsRead } from "./ifc-reads";
 
 /**
  * Reads of the data an imported element kept from its IFC file: every property set and quantity set the file gave it
@@ -72,11 +86,6 @@ export interface IfcHolesRead {
   readonly holes: readonly IfcHole[];
 }
 
-const globalIdOf = (el: object): string | null => {
-  const id = "provenance" in el ? (el.provenance as { ifcGlobalId?: unknown } | undefined)?.ifcGlobalId : undefined;
-  return typeof id === "string" ? id : null;
-};
-
 /** A room's body as `ifc.roomBody` reads it: what an IFC export sweeps its IfcSpace to. */
 export interface IfcRoomBodyRead {
   readonly roomId: string;
@@ -96,6 +105,21 @@ function elementOf(ctx: ScriptContext, helper: string, elementId: string) {
     if (!el || ("deleted" in el && el.deleted)) throw new ScriptRunError(`${helper}: there is no element ${elementId} in what this script reads. Read it (reads: { ids: ["${elementId}"] }) or check the id.`);
     return el;
   });
+}
+
+/** A fitting's insulation as an IFC export writes it, as `ifc.fittingInsulation` reads it. */
+export interface IfcFittingInsulationRead {
+  readonly elementId: string;
+  /** elbow, transition, tap, tee, wye, cap, offset or accessory. */
+  readonly fittingType: string;
+  /** Its library family (`duct.tap.conical`, `duct.elbow.radius`, …); null when it has none. */
+  readonly family: string | null;
+  /** A wrap outside the metal or a liner inside it, and how thick, mm. */
+  readonly insulation: { readonly kind: "wrap" | "liner"; readonly thicknessMm: number };
+  /** The closed shell the export writes around it; null when it keeps the thickness with no shape. */
+  readonly shell: "radius_elbow" | "conical_tap" | null;
+  /** Why it has no shell, as the export's warning for it ends; null when it has one. */
+  readonly reason: string | null;
 }
 
 /** What a person chose for an imported element where its IFC file was unclear, as `ifc.importChoices` reads it. */
@@ -195,6 +219,63 @@ export const ifc = {
       });
       return { hostId, kind: "wall", ifcGlobalId: globalIdOf(el), holes: holes.sort((a, b) => (a.from ?? 0) - (b.from ?? 0)) };
     });
+  },
+
+  /**
+   * The fittings on a pipe or duct run: the ones at its start and end (an elbow, transition or cap) and the branches
+   * on it (a tap, tee or wye), each with its kind, its GlobalId when it came from an IFC file, where it is, and a
+   * branch's place along the run and across the face it leaves through. Include `run_fitting` in `reads.kinds`.
+   * Reads the model only.
+   */
+  fittings(ctx: ScriptContext, runId: string): IfcRunFittingsRead {
+    const run = elementOf(ctx, "ifc.fittings", runId);
+    if (run.kind !== "run_segment") throw new ScriptRunError(`ifc.fittings reads a pipe or duct run; ${runId} is a ${run.kind}.`);
+    const slice = sliceOf(ctx);
+    if (slice && !sliceHoldsAll(slice, "run_fitting")) {
+      throw new ScriptReadError('To list the fittings on a run with ifc.fittings, include "run_fitting" in reads.kinds or set reads.all to true.');
+    }
+    return onWorking(ctx, "ifc.fittings", (model) => readRunFittings(model, run));
+  },
+
+  /**
+   * How an IFC export writes a fitting's insulation: a closed shell around a smooth radius duct elbow, or around a
+   * conical tap that seats on a flat face of a bare rectangular trunk; otherwise its thickness and material with no
+   * shape, and `reason` says why in the words the export's warning for that fitting ends with. With no id, every
+   * insulated fitting this script reads, by id; a bare fitting (no wrap or liner) reads as an empty list. Include
+   * `run_fitting` and `run_segment` in `reads.kinds`: a fitting's shell depends on the runs it joins. Reads the model only.
+   */
+  fittingInsulation(ctx: ScriptContext, fittingId?: string): readonly IfcFittingInsulationRead[] {
+    const slice = sliceOf(ctx);
+    if (slice && !(sliceHoldsAll(slice, "run_fitting") && sliceHoldsAll(slice, "run_segment"))) {
+      throw new ScriptReadError('To read fitting insulation with ifc.fittingInsulation, include "run_fitting" and "run_segment" in reads.kinds or set reads.all to true: a fitting\'s shell depends on the runs it joins.');
+    }
+    if (fittingId !== undefined) {
+      const el = elementOf(ctx, "ifc.fittingInsulation", fittingId);
+      if (el.kind !== "run_fitting") throw new ScriptRunError(`ifc.fittingInsulation reads a pipe or duct fitting; ${fittingId} is a ${el.kind}.`);
+    }
+    return onWorking(ctx, "ifc.fittingInsulation", (model) => (fittingId === undefined ? readonlyElementValues(model.elements) : [model.elements[fittingId]])
+      .flatMap((el): IfcFittingInsulationRead[] => {
+        if (el?.kind !== "run_fitting" || ("deleted" in el && el.deleted) || !el.insulation) return [];
+        const shell = fittingInsulationShell(model.elements, el);
+        if (!shell) return [];
+        return [{
+          elementId: el.id, fittingType: el.fittingType, family: el.family ?? null,
+          insulation: { kind: el.insulation.kind, thicknessMm: el.insulation.thicknessMm },
+          shell: shell.shape, reason: shell.reason,
+        }];
+      })
+      .sort((a, b) => a.elementId.localeCompare(b.elementId)));
+  },
+
+  /** Read a native rectangular profile's section and full axis in mm, including the part trimmed at a bend. */
+  profileRun(ctx: ScriptContext, runId: string): IfcProfileRunRead | null {
+    const run = elementOf(ctx, "ifc.profileRun", runId);
+    if (run.kind !== "run_segment" || run.domain !== "profile" || run.size.shape !== "rect") return null;
+    return {
+      runId, ifcGlobalId: globalIdOf(run), systemId: run.systemId,
+      widthMm: run.size.width, heightMm: run.size.height, openWallMm: run.size.openWallMm ?? null,
+      start: { ...run.start }, end: { ...run.end },
+    };
   },
 
   /** A room's floor offset from its level and its stated height: the body an IFC export writes for it. Reads the model only. */

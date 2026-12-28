@@ -1,4 +1,5 @@
 import type { PackParameterSet } from "@permitzip/bim-pack/runtime";
+import { STAIR_TREAD_KEY } from "./kinds";
 
 /** Room bounding is the kernel's own parameter (`room_bounding`, beside the bounding point): a wall type sets it under that key. */
 export { ROOM_BOUNDING_INSTANCE_KEY as ROOM_BOUNDING_KEY } from "@permitzip/bim-pack/runtime";
@@ -13,6 +14,7 @@ export { ROOM_BOUNDING_INSTANCE_KEY as ROOM_BOUNDING_KEY } from "@permitzip/bim-
 
 export const FRAME_DEPTH_KEY = "architecture.frame_depth";
 export const SMOKE_BARRIER_KEY = "architecture.smoke_barrier";
+export const ACOUSTIC_RATING_KEY = "architecture.acoustic_rating";
 export const DOOR_OPERATION_KEY = "architecture.door_operation";
 export const GLAZED_LEAF_KEY = "architecture.glazed_leaf";
 /** The height of the rail under a door's glass, mm. */
@@ -86,7 +88,7 @@ export const ARCHITECTURE_PARAMETER_SET: PackParameterSet = {
     { key: "architecture.total_thickness", label: "Total thickness", classes: ["arch.wall"], valueType: "quantity", kind: "length", unit: "mm", group: "Dimensions", description: "The type's thickness, from its layers when it has them.", ifc: { qto: "Qto_WallBaseQuantities", quantity: "Width" } },
     { key: "architecture.is_external", label: "External", classes: ["arch.wall", "arch.door", "arch.window", "arch.slab"], valueType: "boolean", group: "Identity", ifc: { pset: "Pset_WallCommon", property: "IsExternal" } },
     { key: "architecture.load_bearing", label: "Load bearing", classes: ["arch.wall", "arch.slab"], valueType: "boolean", group: "Identity", ifc: { pset: "Pset_WallCommon", property: "LoadBearing" } },
-    { key: "architecture.acoustic_rating", label: "Acoustic rating", classes: ["arch.wall", "arch.door", "arch.window", "arch.ceiling"], valueType: "text", group: "Ratings", description: "A sound class (STC 50).", ifc: { pset: "Pset_WallCommon", property: "AcousticRating" } },
+    { key: ACOUSTIC_RATING_KEY, label: "Acoustic rating", classes: ["arch.wall", "arch.door", "arch.window", "arch.ceiling"], valueType: "text", group: "Ratings", description: "A sound class (STC 50).", ifc: { pset: "Pset_WallCommon", property: "AcousticRating" } },
     { key: SMOKE_BARRIER_KEY, label: "Smoke barrier", classes: ["arch.wall", "arch.door"], valueType: "boolean", group: "Ratings", ifc: { pset: OWN_PSET, property: "SmokeBarrier" } },
     { key: DOOR_OPERATION_KEY, label: "Operation", classes: ["arch.door"], valueType: "choice", choices: [...DOOR_OPERATIONS], group: "Identity", description: "IFC4 door operation type (single/double swing, double-acting, sliding, folding, overhead rolling, revolving, or swing-with-fixed-panel).", ifc: { pset: OWN_PSET, property: "OperationType", readAttribute: "OperationType" } },
     { key: GLAZED_LEAF_KEY, label: "Glazed leaf", classes: ["arch.door"], valueType: "boolean", group: "Identity", description: "Fit a glass pane in each swinging leaf. Blank: glazed in a storefront or curtain wall, solid in any other wall.", ifc: { pset: OWN_PSET, property: "GlazedLeaf" } },
@@ -102,6 +104,7 @@ export const ARCHITECTURE_PARAMETER_SET: PackParameterSet = {
     { key: "architecture.roof_form", label: "Roof form", classes: ["arch.roof"], valueType: "choice", choices: ROOF_FORMS, group: "Identity", description: "Flat, single-slope shed, pitched gable, or four-slope hip roof.", ifc: { pset: OWN_PSET, property: "RoofForm" } },
     { key: "architecture.stair_form", label: "Stair form", classes: ["arch.stair"], valueType: "choice", choices: STAIR_FORMS, group: "Identity", description: "Straight run, 90° L-shape quarter-turn with landing, or 180° U-shape switchback with mid-landing.", ifc: { pset: OWN_PSET, property: "StairForm" } },
     { key: "architecture.stair_turn", label: "Stair turn direction", classes: ["arch.stair"], valueType: "choice", choices: STAIR_TURNS, group: "Identity", description: "Turn direction at the mid-landing when climbing (left or right).", ifc: { pset: OWN_PSET, property: "StairTurn" } },
+    { key: STAIR_TREAD_KEY, label: "Tread depth", classes: ["arch.stair"], valueType: "quantity", kind: "length", unit: "mm", group: "Dimensions", description: "Tread depth given for every flight. A stair with one is drawn exactly at its given sizes, its landing depth too, and the stair checks report what falls short of the code; blank: default treads.", ifc: { pset: OWN_PSET, property: "TreadDepth" } },
     { key: "architecture.railing_style", label: "Railing style", classes: ["arch.railing"], valueType: "choice", choices: [...RAILING_STYLES], group: "Identity", description: "Guardrail infill assembly: tempered glass panel, vertical pickets, horizontal tensioned cables, horizontal bars, or solid knee-wall guard.", ifc: { pset: OWN_PSET, property: "RailingStyle" } },
     { key: "architecture.railing_height_mm", label: "Guard height", classes: ["arch.railing"], valueType: "quantity", kind: "length", unit: "mm", group: "Dimensions", description: "Top rail height above finished floor (IBC 1015.3 commercial minimum: 42\" / 1067 mm; residential / handrail: 36\" / 914 mm).", ifc: { pset: "Pset_RailingCommon", property: "Height" } },
     { key: "architecture.post_spacing_mm", label: "Post spacing", classes: ["arch.railing"], valueType: "quantity", kind: "length", unit: "mm", group: "Dimensions", description: "Maximum on-center spacing between structural railing posts (default 5'-0\" / 1524 mm).", ifc: { pset: OWN_PSET, property: "PostSpacing" } },

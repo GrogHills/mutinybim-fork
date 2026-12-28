@@ -7,6 +7,7 @@
  * the kernel.
  */
 export * from "./pack";
+export { SHOWCASE_FAN_CHECKLIST } from "./commissioning-example";
 export * from "./automation/controls";
 export * from "./automation/review";
 export * from "./automation/drawing-set";
@@ -43,6 +44,7 @@ export * from "./routing/duct-design-commands";
 export * from "./routing/duct-sizing";
 export * from "./calc/acoustics";
 export * from "./calc/dwelling-ventilation";
+export * from "./calc/dryer-exhaust";
 export * from "./calc/fabric-duct";
 export { FABRIC_DUCT_PARAM } from "./fields/fabric-duct";
 export * from "./calc/mechanical/plugins";
@@ -55,7 +57,7 @@ export { occupancyBelowTableRule } from "./lint/occupancy";
 export { energyCodeOptionRule } from "./lint/energy-code";
 export * from "./lint/balance";
 export { MECHANICAL_END_TYPES } from "./connections/end-types";
-export { evaluateUnitCoolingLoad, unitsServingSpaces, type UnitCoolingCheck } from "./calc/unit-cooling";
+export { evaluateUnitCoolingLoad, unitsServingSpaces, zoneAirflowsFromRooms, type UnitCoolingCheck } from "./calc/unit-cooling";
 export { mechanicalStarterTypes, supersededMechanicalStarterTypes } from "./library/mechanical";
 // Plain data for host screens (tab ids, labels, slots); a host imports `ADDON_UI` under its own name.
 export { ADDON_UI } from "./ui";

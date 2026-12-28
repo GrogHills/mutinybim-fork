@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { mkdir, statfs } from "node:fs/promises";
 import path from "node:path";
 import { parseBranchModelId } from "@permitzip/bim-kernel";
+import { PEOPLE } from "@permitzip/bim-library";
+import { OfferedFigures } from "@permitzip/bim-script/offered-figures";
 import type { ObjectStore } from "@permitzip/bim-object-store";
 import { diskFileUrl, diskObjectStore } from "@permitzip/bim-object-store/disk";
 import { parseObjectKey } from "@permitzip/bim-object-store/object-key";
@@ -12,6 +14,7 @@ import type { SyncHub } from "@permitzip/bim-sync";
 import type { WebConfig } from "./config";
 import type { ifcReferences } from "./ifc-references";
 import { storedContent, type ModelContent } from "./model-content";
+import { figureBringer, storedFigures, withOurPeople } from "./offered-figures";
 import type { WebUploads } from "./uploads";
 import type { Db } from "./db";
 import { createJsonFileLibraryAssetRepository, createLibraryAssetStore, type LibraryAssetStore, type LibraryCatalog, type LibraryBlobStore } from "./library-asset-store";
@@ -27,7 +30,7 @@ import type { NotePublicationModels } from "./note-publication";
  * A replicated host must route hubFor to its shared model owner; independent
  * per-process authorities would allow conflicting writes to the same model.
  */
-export type WebModelHub = Pick<SyncHub, "join" | "handle" | "leave"> & Partial<Pick<SyncHub, "meetingPeople" | "openToGuests" | "leftOutForGuests" | "closeToGuests" | "guestsKept" | "membersHere" | "putOut" | "inMeeting" | "namedForGuests">>;
+export type WebModelHub = Pick<SyncHub, "join" | "handle" | "leave"> & Partial<Pick<SyncHub, "meetingPeople" | "openToGuests" | "leftOutForGuests" | "closeToGuests" | "guestsKept" | "membersHere" | "putOut" | "inMeeting" | "namedForGuests" | "wornForGuests">>;
 
 export interface WebModels extends Pick<ModelStore,
   "head" | "headFor" | "copyAdmission" | "copySharing" | "changeCopyShare" |
@@ -35,6 +38,9 @@ export interface WebModels extends Pick<ModelStore,
 >, NotePublicationModels {
   /** A custom model authority may omit hosted branch review. */
   mergesFor?: ModelStore["mergesFor"];
+  /** Facts about a model without handing over all of it. Absent: they are read from its head. */
+  summaryOf?: ModelStore["summaryOf"];
+  revisionOf?: ModelStore["revisionOf"];
   hubFor(baseModelId: string, requested: string | null): Promise<WebModelHub | null>;
   /** The hub people may be on now, without opening one. Absent, or null: a meeting there isn't told how an approval ended. */
   openHub?(modelId: string): Promise<Pick<SyncHub, "approvalAnswered"> | null>;
@@ -61,6 +67,8 @@ export interface WebStorage<Models extends WebModels = WebModels> {
   readonly ifc?: ReturnType<typeof ifcReferences>;
   /** One small picture of each model. Absent: models have none. */
   readonly pictures?: Pick<ModelPictures, "read" | "remove">;
+  /** People and other figures scripts may place by name. The storage brings their files into a model itself. */
+  readonly figures?: OfferedFigures;
   /** Signal pending operations to stop retrying. Keep all resources usable until close. */
   beginShutdown?(): void | Promise<void>;
   /** Drain writes and release only resources owned by this bundle. The app closes db afterwards. */
@@ -79,7 +87,7 @@ export type WebStorageFactory<Models extends WebModels = WebModels> = (context: 
 /** The existing personal/self-hosted storage layout and durability behavior. */
 export function createLocalWebStorage({ config, db }: WebStorageContext, bucket?: ObjectStore,
   hosted?: { uploads: WebUploads & { content?: ModelContent }; ifc?: ReturnType<typeof ifcReferences>; library?: ObjectStore | { blobs: LibraryBlobStore }; catalog?: LibraryCatalog },
-  checks = hostedChecks(), drawPicture?: DrawModelPicture): WebStorage<ModelStore> {
+  checks = hostedChecks(), drawPicture?: DrawModelPicture, offered?: OfferedFigures): WebStorage<ModelStore> {
   const touches = new Set<Promise<void>>();
   const models: ModelStore = new ModelStore(path.join(config.dataDir, "models"), (modelId) => {
     pictures.changed(modelId);
@@ -106,6 +114,8 @@ export function createLocalWebStorage({ config, db }: WebStorageContext, bucket?
     read: async (modelId, digest) => await uploaded.read(modelId, digest) ?? own.read(modelId, digest),
     async remove(modelId) { await uploaded.remove(modelId); await own.remove(modelId); },
   } : own;
+  const figures = offered ?? new OfferedFigures([PEOPLE], withOurPeople(storedFigures(fileStore)));
+  models.setFileBringer(figureBringer(figures, content, db));
   const files = createModelFileStore({
     store: fileStore, files: db.files, origin: config.origin,
     localFileUrl: bucket ? undefined : (key) => valueOrThrow(diskFileUrl(filesRoot, key)),
@@ -131,7 +141,7 @@ export function createLocalWebStorage({ config, db }: WebStorageContext, bucket?
     repo: createJsonFileLibraryAssetRepository(index),
   });
   return {
-    models, creator, files, library, content, pictures, ...(hosted && { uploads: hosted.uploads, ifc: hosted.ifc }),
+    models, creator, files, library, content, pictures, figures, ...(hosted && { uploads: hosted.uploads, ifc: hosted.ifc }),
     beginShutdown() {
       checks.stop();
       models.beginShutdown();

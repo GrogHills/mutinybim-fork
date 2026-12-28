@@ -1,8 +1,9 @@
 import { p3 } from "../routing/geometry";
 import type { RunPoint } from "../routing/types";
 import { seenCut } from "../section-cut";
+import type { DetailLevel } from "../documents";
 import type { Vec2 } from "../types";
-import { evenOddStrips, meshCutLoops, meshCutSegments, triangleSurface, vertex, worldTriNormal, type WorldMesh } from "./mesh-projection";
+import { evenOddStrips, meshCutLoops, meshCutSegments, meshIsClosed, triangleSurface, vertex, worldTriNormal, type WorldMesh } from "./mesh-projection";
 import { pieceEdgeStretches } from "./piece-seams";
 import type { SurfacePiece } from "../materials/surface";
 import type { ElementSolid, Piece } from "./solids";
@@ -29,6 +30,8 @@ export interface ProjPoint {
 }
 
 export interface Projector {
+  /** Minimum visible length in the projection plane, in model millimetres. */
+  readonly minEdgeMm?: number;
   /** Unit vector from the model toward the viewer. */
   readonly toViewer: RunPoint;
   readonly nearMin: number;
@@ -268,7 +271,17 @@ export function pieceFaces(piece: Piece): RunPoint[][] {
 }
 
 /** Projected edges shorter than this (drawing frame mm) are dropped. */
-const MIN_EDGE_MM = 3;
+export const MIN_EDGE_MM = 3;
+
+/**
+ * Fine close-ups can resolve strokes smaller than the normal 3 mm cutoff.
+ * Preserve segments as short as a 0.2 mm printed stroke, including fragments
+ * exposed by hidden-line removal. Keep the usual budget at building scales.
+ */
+export function atDrawingScale(projector: Projector, scale: number, detail: DetailLevel): Projector {
+  const minEdgeMm = 0.2 * scale;
+  return detail === "fine" && minEdgeMm > 0 && minEdgeMm < MIN_EDGE_MM ? { ...projector, minEdgeMm } : projector;
+}
 
 /** A face from a projected polygon (turned counter-clockwise); null when it has no area or no plane. */
 function faceOf(owner: string, piece: number, points: readonly ProjPoint[], light: number): Face | null {
@@ -289,6 +302,25 @@ function faceOf(owner: string, piece: number, points: readonly ProjPoint[], ligh
     if (q.v > maxV) maxV = q.v;
   }
   return { owner, piece, poly, ...plane, minU, minV, maxU, maxV, light };
+}
+
+/** What the near plane cuts of a projected body, as faces on that plane. */
+export function cutShapeFaces({ solid, cuts, cutFills }: ProjectedSolid): Face[] {
+  return [...cuts, ...cutFills].flatMap((shape) => faceOf(solid.owner, -2, shape, 1) ?? []);
+}
+
+/**
+ * What the near plane cuts of a mesh, each separate convex outline whole. The mesh's own cut comes in level strips, and
+ * a small round one's are too thin to point at. Empty where an outline turns in or has another inside it.
+ */
+export function cutOutlineFaces({ solid, cutOutlines }: ProjectedSolid): Face[] {
+  const whole = cutOutlines.map((loop) => {
+    const hull = hullProj([...loop]);
+    return Math.abs(Math.abs(signedArea(hull)) - Math.abs(signedArea(loop))) < 1e-3 * Math.abs(signedArea(hull)) ? faceOf(solid.owner, -2, hull, 1) : null;
+  });
+  const faces = whole.flatMap((face) => face ?? []);
+  const apart = faces.every((f, i) => faces.every((g, j) => i === j || f.minU > g.maxU || g.minU > f.maxU || f.minV > g.maxV || g.minV > f.maxV));
+  return apart && faces.length === cutOutlines.length ? faces : [];
 }
 
 /** A body must reach this far to both sides of the near plane to be cut by it (one that only touches it is not). */
@@ -386,13 +418,6 @@ export function projectSolidFaces(solid: ElementSolid, proj: Projector): Face[] 
   return faces;
 }
 
-/** True when every edge of the mesh joins two triangles: a body with an inside, whose section can be filled. */
-function watertight(mesh: WorldMesh): boolean {
-  if (mesh.closed) return true;
-  for (const e of mesh.edges) if (e.t1 < 0) return false;
-  return mesh.edges.length > 0;
-}
-
 function projectMeshFaces(owner: string, mesh: WorldMesh, proj: Projector, faces: Face[]): void {
   const lo = proj.nearMin;
   const hi = proj.nearMax;
@@ -431,14 +456,14 @@ function projectMeshFaces(owner: string, mesh: WorldMesh, proj: Projector, faces
     faces.push({ owner, piece: -2, poly, ...plane, minU, minV, maxU, maxV, light: toward, ...(surface ? { surface } : {}) });
   }
   // The section of a cut body at the near plane, as convex strips. An open sheet has no inside to fill.
-  if (!Number.isFinite(hi) || !watertight(mesh)) return;
+  if (!Number.isFinite(hi)) return;
   let nearest = -Infinity;
   let farthest = Infinity;
   for (const q of projected) {
     if (q.near > nearest) nearest = q.near;
     if (q.near < farthest) farthest = q.near;
   }
-  if (nearest <= hi + CUT_STRADDLE_MM || farthest >= hi - CUT_STRADDLE_MM) return;
+  if (nearest <= hi + CUT_STRADDLE_MM || farthest >= hi - CUT_STRADDLE_MM || !meshIsClosed(mesh)) return;
   const loops = meshCutLoops(mesh.indices, projected, (q) => hi - q.near, lerp).filter((l) => Math.abs(signedArea(l)) > 1);
   for (const strip of evenOddStrips(loops, (u, v) => ({ u, v, near: hi }))) {
     const cap = faceOf(owner, -2, strip, 1);
@@ -492,7 +517,7 @@ export function projectSolid(solid: ElementSolid, proj: Projector): ProjectedSol
       for (const [t0, t1] of stretches(pi, slot)) {
         const c = clipEdge(lerp(a, b, t0), lerp(a, b, t1), lo, hi);
         // A lengthwise edge seen end-on projects to a point: nothing to draw.
-        if (!c || Math.hypot(c[1].u - c[0].u, c[1].v - c[0].v) < MIN_EDGE_MM) continue;
+        if (!c || Math.hypot(c[1].u - c[0].u, c[1].v - c[0].v) < (proj.minEdgeMm ?? MIN_EDGE_MM)) continue;
         edges.push({ a: c[0], b: c[1], owner: solid.owner, piece: pi });
         nearest = Math.max(nearest, c[0].near, c[1].near);
         farthest = Math.min(farthest, c[0].near, c[1].near);
@@ -582,7 +607,7 @@ function projectMesh(owner: string, mesh: WorldMesh, proj: Projector, faces: Fac
     if (!e.sharp && !silhouette) continue;
     // A crease between two faces both turned away is hidden by the mesh itself; leave it to hidden-line removal.
     const c = clipEdge(projected[e.a] as ProjPoint, projected[e.b] as ProjPoint, lo, hi);
-    if (!c || Math.hypot(c[1].u - c[0].u, c[1].v - c[0].v) < MIN_EDGE_MM) continue;
+    if (!c || Math.hypot(c[1].u - c[0].u, c[1].v - c[0].v) < (proj.minEdgeMm ?? MIN_EDGE_MM)) continue;
     edges.push({ a: c[0], b: c[1], owner, piece: -2 });
     nearest = Math.max(nearest, c[0].near, c[1].near);
     farthest = Math.min(farthest, c[0].near, c[1].near);
@@ -624,6 +649,8 @@ export class FaceIndex<F extends IndexedFace = Face> {
   private readonly faces: F[] = [];
   private nodes: Float64Array | null = null;
   private slots = new Uint32Array(0);
+  // Link registrations by slot. The same face object may be added more than once.
+  private behind = new Map<number, number>();
 
   add(face: F): void {
     // A face with no real extent covers nothing.
@@ -632,13 +659,50 @@ export class FaceIndex<F extends IndexedFace = Face> {
     this.nodes = null;
   }
 
+  /**
+   * The faces with nothing of the same outline in front of them. A row of like
+   * trusses seen from its end stacks each face behind its twin, and whatever a
+   * face hides, its twin in front hides too: one lookup then reads one face of
+   * each stack, not all of them.
+   */
+  private fronts(): number[] {
+    this.behind = new Map();
+    const stacks = new Map<string, number[]>();
+    for (const id of sharedBoxes(this.faces)) {
+      const f = this.faces[id] as F;
+      let key = "";
+      for (const q of f.poly) key += `${outlineStep(q.u)},${outlineStep(q.v)};`;
+      const stack = stacks.get(key);
+      if (stack) stack.push(id);
+      else stacks.set(key, [id]);
+    }
+    const covered = new Set<number>();
+    for (const stack of stacks.values()) {
+      if (stack.length === 1) continue;
+      stack.sort((x, y) => nearSum(this.faces[y] as F) - nearSum(this.faces[x] as F));
+      let front: number | null = null;
+      for (const f of stack) {
+        if (front !== null && inFront(this.faces[front] as F, this.faces[f] as F)) {
+          this.behind.set(front, f);
+          covered.add(f);
+        }
+        front = f;
+      }
+    }
+    const ids: number[] = [];
+    for (let i = 0; i < this.faces.length; i++) if (!covered.has(i)) ids.push(i);
+    return ids;
+  }
+
   private build(): Float64Array {
-    const n = this.faces.length;
+    const ids = this.fronts();
+    const faces = ids.map((i) => this.faces[i] as F);
+    const n = faces.length;
     const slots = new Uint32Array(n);
     const midU = new Float64Array(n);
     const midV = new Float64Array(n);
     const nearest = new Float64Array(n);
-    this.faces.forEach((f, i) => {
+    faces.forEach((f, i) => {
       slots[i] = i;
       midU[i] = (f.minU + f.maxU) / 2;
       midV[i] = (f.minV + f.maxV) / 2;
@@ -663,7 +727,7 @@ export class FaceIndex<F extends IndexedFace = Face> {
       let hiV = -Infinity;
       for (let k = from; k < to; k++) {
         const id = slots[k] as number;
-        const f = this.faces[id] as F;
+        const f = faces[id] as F;
         if (f.minU < minU) minU = f.minU;
         if (f.minV < minV) minV = f.minV;
         if (f.maxU > maxU) maxU = f.maxU;
@@ -696,6 +760,7 @@ export class FaceIndex<F extends IndexedFace = Face> {
     };
     for (let k = 0; k < NODE; k++) out.push(0);
     fill(0, 0, n);
+    for (let i = 0; i < n; i++) slots[i] = ids[slots[i] as number] as number;
     this.slots = slots;
     return (this.nodes = Float64Array.from(out));
   }
@@ -705,7 +770,7 @@ export class FaceIndex<F extends IndexedFace = Face> {
    * plane comes nearer than `behind` somewhere on its outline, nearer groups
    * first. Stops when `visit` returns true.
    */
-  along(a: { readonly u: number; readonly v: number }, b: { readonly u: number; readonly v: number }, behind: number, visit: (f: F) => boolean): void {
+  along(a: { readonly u: number; readonly v: number }, b: { readonly u: number; readonly v: number }, behind: number, visit: (f: F) => boolean, ignore?: (f: F) => boolean): void {
     if (this.faces.length === 0) return;
     const nodes = this.nodes ?? this.build();
     const minU = Math.min(a.u, b.u);
@@ -735,9 +800,11 @@ export class FaceIndex<F extends IndexedFace = Face> {
       }
       const from = -child - 1;
       for (let k = from; k < from + (nodes[at + 6] as number); k++) {
-        const f = this.faces[this.slots[k] as number] as F;
+        let id: number | undefined = this.slots[k] as number;
+        const f = this.faces[id] as F;
         if (f.maxU < minU || f.minU > maxU || f.maxV < minV || f.minV > maxV || passes(f.minU, f.minV, f.maxU, f.maxV)) continue;
-        if (visit(f)) return;
+        while (id !== undefined && ignore?.(this.faces[id] as F)) id = this.behind.get(id);
+        if (id !== undefined && visit(this.faces[id] as F)) return;
       }
     }
   }
@@ -757,13 +824,41 @@ export class FaceIndex<F extends IndexedFace = Face> {
       }
       const from = -child - 1;
       for (let k = from; k < from + (nodes[at + 6] as number); k++) {
-        const f = this.faces[this.slots[k] as number] as F;
-        if (f.maxU <= box.minU || f.minU >= box.maxU || f.maxV <= box.minV || f.minV >= box.maxV) continue;
-        if (visit(f)) return;
+        const first = this.slots[k] as number;
+        const front = this.faces[first] as F;
+        if (front.maxU <= box.minU || front.minU >= box.maxU || front.maxV <= box.minV || front.minV >= box.maxV) continue;
+        // Unlike `along`, this reads a whole stack: its caller asks what lies there, not what hides it.
+        for (let id: number | undefined = first; id !== undefined; id = this.behind.get(id)) if (visit(this.faces[id] as F)) return;
       }
     }
   }
 }
+
+/** Outlines are compared to a millionth of a millimetre: turning a model leaves less noise than that. */
+const outlineStep = (mm: number): number => Math.round(mm * 1e6);
+
+/**
+ * The faces whose box may be another's too: every face of a stack, and a few by chance. Most views stack nothing, so
+ * this counts numbers and leaves writing outlines out to the faces it can't tell apart.
+ */
+function sharedBoxes(faces: readonly IndexedFace[]): number[] {
+  const size = 2 ** Math.ceil(Math.log2(faces.length * 4 + 1));
+  const seen = new Uint8Array(size);
+  const slots = Uint32Array.from(faces, (f) => {
+    let hash = 0;
+    for (const edge of [f.minU, f.minV, f.maxU, f.maxV]) hash = Math.imul(hash ^ outlineStep(edge) ^ Math.floor(outlineStep(edge) / 2 ** 32), 0x9e3779b1);
+    return (hash ^ (hash >>> 15)) & (size - 1);
+  });
+  for (const slot of slots) seen[slot] = Math.min(2, (seen[slot] as number) + 1);
+  const ids: number[] = [];
+  for (let i = 0; i < slots.length; i++) if (seen[slots[i] as number] === 2) ids.push(i);
+  return ids;
+}
+
+const nearAtCorner = (f: IndexedFace, q: IndexedFace["poly"][number]) => f.a * q.u + f.b * q.v + f.c;
+const nearSum = (f: IndexedFace) => f.poly.reduce((sum, q) => sum + nearAtCorner(f, q), 0) / f.poly.length;
+/** `x` is at least as near as `y` over the whole of their shared outline (both are planes, so its corners decide). */
+const inFront = (x: IndexedFace, y: IndexedFace) => y.poly.every((q) => nearAtCorner(x, q) >= nearAtCorner(y, q));
 
 /** Reorder ids[lo..hi] so ids[n] is the one a full sort by `key` puts there, with none greater before it and none less after (Hoare's selection). */
 export function selectNth(ids: Uint32Array, key: Float64Array, lo: number, hi: number, n: number): void {
@@ -793,13 +888,17 @@ export const INSET_MM = 0.5;
 /** A face must be this much nearer than the edge to hide it. */
 const DEPTH_EPS_MM = 1;
 
+// Many edges clip against the same projected face. Measure only the sides
+// reached, once per immutable projection. A different pose gets a new polygon.
+const sideLengths = new WeakMap<Face["poly"], number[]>();
+
 /**
  * Split an edge into the stretches that show and the stretches nearer faces
  * hide. `edgeNear` overrides the edge's own depth (plans draw 2D linework at
  * the top of its element); it must be linear along the edge. `ignore` skips
  * faces that cannot hide this edge (its own convex piece, for a front edge).
  */
-export function splitHidden(a: ProjPoint, b: ProjPoint, index: FaceIndex, edgeNear?: (t: number) => number, ignore?: (f: Face) => boolean): { visible: Array<[ProjPoint, ProjPoint]>; hidden: Array<[ProjPoint, ProjPoint]> } {
+export function splitHidden(a: ProjPoint, b: ProjPoint, index: FaceIndex, edgeNear?: (t: number) => number, ignore?: (f: Face) => boolean, minEdgeMm = MIN_EDGE_MM): { visible: Array<[ProjPoint, ProjPoint]>; hidden: Array<[ProjPoint, ProjPoint]> } {
   const du = b.u - a.u;
   const dv = b.v - a.v;
   const nearAt = edgeNear ?? ((t: number) => a.near + (b.near - a.near) * t);
@@ -810,7 +909,6 @@ export function splitHidden(a: ProjPoint, b: ProjPoint, index: FaceIndex, edgeNe
   const intervals: Array<[start: number, end: number, insetStart: number, insetEnd: number]> = [];
   // Returns true once a face covers the whole edge: no other face can change the answer.
   index.along(a, b, Math.min(near0, near1), (f) => {
-    if (ignore?.(f)) return false;
     // A face hides a stretch only where its plane is nearer than the edge by DEPTH_EPS. That margin is linear along the edge: not nearer at either end, never nearer.
     const e0 = f.a * a.u + f.b * a.v + f.c - near0 - DEPTH_EPS_MM;
     const e1 = f.a * b.u + f.b * b.v + f.c - near1 - DEPTH_EPS_MM;
@@ -822,12 +920,14 @@ export function splitHidden(a: ProjPoint, b: ProjPoint, index: FaceIndex, edgeNe
     let end = t1;
     let empty = false;
     const poly = f.poly;
+    let lengths = sideLengths.get(poly);
+    if (!lengths) sideLengths.set(poly, (lengths = []));
     for (let i = 0; i < poly.length && !empty; i++) {
       const p = poly[i] as ProjPoint;
       const q = poly[(i + 1) % poly.length] as ProjPoint;
       const eu = q.u - p.u;
       const ev = q.v - p.v;
-      const elen = Math.hypot(eu, ev);
+      const elen = lengths[i] ?? (lengths[i] = Math.hypot(eu, ev));
       if (elen < 1e-9) continue;
       // Inside (left of p→q, counter-clockwise) by INSET: g(t) = g0 + t·gd >= INSET.
       const g0 = (eu * (a.v - p.v) - ev * (a.u - p.u)) / elen - INSET_MM;
@@ -848,9 +948,21 @@ export function splitHidden(a: ProjPoint, b: ProjPoint, index: FaceIndex, edgeNe
       if (t1 - t0 < 1e-9) empty = true;
     }
     if (empty) return false;
-    intervals.push([start, end, t0, t1]);
+    // A bank of sloping faces can cover the same edge many times. Join
+    // consecutive hits before sorting, using the same true coverage as the
+    // final sweep below. Keep the insets at the two outer ends.
+    const last = intervals[intervals.length - 1];
+    if (last && start <= last[1] + 1e-9 && last[0] <= end + 1e-9) {
+      last[0] = Math.min(last[0], start);
+      last[1] = Math.max(last[1], end);
+      last[2] = Math.min(last[2], t0);
+      last[3] = Math.max(last[3], t1);
+      if (last[2] === 0 && last[3] === 1) return true;
+    } else {
+      intervals.push([start, end, t0, t1]);
+    }
     return t0 <= 1e-9 && t1 >= 1 - 1e-9;
-  });
+  }, ignore);
   const visible: Array<[ProjPoint, ProjPoint]> = [];
   const hidden: Array<[ProjPoint, ProjPoint]> = [];
   const at = (t: number): ProjPoint => ({ u: a.u + du * t, v: a.v + dv * t, near: a.near + (b.near - a.near) * t });
@@ -873,7 +985,7 @@ export function splitHidden(a: ProjPoint, b: ProjPoint, index: FaceIndex, edgeNe
       coveredTo = end;
     }
   }
-  const minT = MIN_EDGE_MM / (Math.hypot(du, dv) || 1);
+  const minT = minEdgeMm / (Math.hypot(du, dv) || 1);
   let cursor = 0;
   for (const [s, e] of merged) {
     if (s - cursor > minT) visible.push([at(cursor), at(s)]);

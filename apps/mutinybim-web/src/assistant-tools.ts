@@ -47,6 +47,7 @@ import { localCaller, localModelAccess, MemoryScriptLibrary, type LocalModelServ
 import { localToolPacks } from "@permitzip/bim-mcp-packs";
 import type { DrawingSetFilesFor } from "@permitzip/bim-mcp-packs/drawings/capabilities";
 import { localDrawingSetToolsHost } from "@permitzip/bim-mcp-packs/drawings/local";
+import type { OfferedFigures } from "@permitzip/bim-script/offered-figures";
 import { CONSEQUENCES_HEADING, consequenceLines, scriptPullRequestSchema, type MergeProposalChecks } from "@permitzip/bim-script";
 import type { ModelStore } from "./models";
 import type { AgentEditResult, AgentSocketFactory } from "@permitzip/bim-sync";
@@ -63,7 +64,7 @@ import type { AssistantSessionRow, Db, ModelAccess, ModelRow, UserRow } from "./
 import { isLinkedAlias, linkedRefusal, type LinkedHosts } from "./linked-hosts";
 import { startToolCall } from "./loop-delay";
 import { callsIn, SessionWork } from "./session-work";
-import { isBearerExport, modelExportKind } from "./model-files";
+import { isBearerExport, laterIssues, modelExportKind } from "./model-files";
 import type { SaveModelExportInput, SavedModelExport } from "./model-file-store";
 import type { HostedScripts } from "./script-sandbox";
 import { placementScript, placementHelp, type PlacementHost } from "./ifc-placement-script";
@@ -118,6 +119,7 @@ export interface AssistantToolsOptions {
   /** Models on linked hosts (absent: none). */
   readonly linked?: LinkedHosts;
   /** Where a person's printed and issued sets go (absent: plain files under their folder, listed nowhere). */
+  readonly describeFiles?: import("./model-file-store").ModelFileStore["describe"];
   readonly setFiles?: (personId: string) => DrawingSetFilesFor;
   /** Stores 3D/BIM script exports in the model's Files list and returns their authenticated download links. */
   readonly saveExport?: (input: SaveModelExportInput) => Promise<SavedModelExport>;
@@ -127,6 +129,8 @@ export interface AssistantToolsOptions {
   readonly renderer?: PresentationRenderer;
   /** Optional host-side executor for `ctx.analyze` / `thermal.runEnergyPlus` script requests. */
   readonly runAnalyses?: ScriptAnalysisRunner;
+  /** People and other figures scripts may place by name. */
+  readonly figures?: OfferedFigures;
   /** Client IP lookup (uses Fly-Client-IP behind a trusted proxy). */
   readonly clientIp?: (req: IncomingMessage) => string;
 }
@@ -310,7 +314,9 @@ function isPendingAnswer(result: unknown): boolean {
   try {
     // Losing access hides the link, but the original request still needs to
     // settle against the actual outcome, not the refusal to show its status.
-    const body = JSON.parse(first.text) as { status?: unknown; apply_pending?: unknown };
+    const parsed: unknown = JSON.parse(first.text);
+    if (typeof parsed !== "object" || parsed === null) return false;
+    const body: { readonly status?: unknown; readonly apply_pending?: unknown } = parsed;
     return body.status === "pending" || (body.status === "refused" && body.apply_pending === true);
   } catch {
     return false;
@@ -453,6 +459,10 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
   const pendingApplies = createApplyLedger({
     ...(options.applyAnswerMs !== undefined ? { answerMs: options.applyAnswerMs } : {}),
     ended: settleApply,
+  });
+  const pendingProposals = createApplyLedger({
+    tool: "bim_run_script",
+    ...(options.applyAnswerMs !== undefined ? { answerMs: options.applyAnswerMs } : {}),
   });
   const prepareSession = keyedQueue();
   /** One forwarded script run (or landing) at a time per person, like their runs here. */
@@ -896,11 +906,12 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
           const store = await proposalStore(branch.modelId);
           if (!store) return { status: "refused", message: MERGE_REVIEWS_UNAVAILABLE_MESSAGE };
           try {
-            const { pin, targetName, parts, conflicts, checks, refreshes } = await store.merges.planForAgent(store.login, branch.branchId);
+            const { pin, targetName, parts, conflicts, checks, refreshes, left } = await store.merges.planForAgent(store.login, branch.branchId);
             return {
               status: "planned",
               // Expose the same bounded projection as pullRequests.get, without the full list of proofed sheets.
               checkResults: scriptPullRequestSchema.shape.checks.parse(checks),
+              left,
               plan: {
                 branchId: pin.branchId, branchName: pin.branchName, targetName, targetId: pin.targetId, baseRevision: pin.baseRevision,
                 branchHead: pin.branchHead, targetHead: pin.mainHead, conflicts, checksWords: checks.words,
@@ -962,6 +973,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
     };
 
     const keptScripts = keptScriptsOf(person);
+    const { ifcSurfaces, saveExport } = options;
 
     const runner: ScriptRunnerHost = {
       ...(options.scripts.discover ? { discover: options.scripts.discover.bind(options.scripts, person.id) } : {}),
@@ -994,6 +1006,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       runner: () => runner,
       scope: (_extra, projectId) => ({ conversationId: runId, projectId }),
       library: async () => library.forCaller(true),
+      offeredPartTypes: async (_extra, patterns, has) => options.figures ? options.figures.partTypes(patterns, has) : { partTypes: {} },
       author: (_extra, callerId) => ({ provider: "mutinybim-web", subject: `agent:${runId}`, kind: "agent", onBehalfOf: { provider: "mutinybim-web", subject: callerId, kind: "person" } }),
       async authorize() {
         const ready = await options.scripts.availability();
@@ -1004,18 +1017,46 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
       canReadApplyResult: () => db.assistantGrantExists(grant.grantId),
       applyEnded: settleApply,
       callerLeft: () => connectionClosed.getStore(),
-      ...(!cli ? { applyResume: { ledger: pendingApplies, scopeId: grant.grantId } } : {}),
+      ...(!cli ? { applyResume: {
+        ledger: pendingApplies, scopeId: grant.grantId,
+        proposals: {
+          ledger: pendingProposals,
+          async current(modelId, plan) {
+            const store = await proposalStore(modelId);
+            return !!store && store.merges.planCurrentForAgent(store.login, plan);
+          },
+        },
+      } } : {}),
       reviewScriptPlan: buildScriptApprovalPlan,
       includePrivateNotes,
       reads: { includePrivateNotes },
-      ...(options.ifcSurfaces && !cli ? {
+      ...(!cli && options.describeFiles ? {
+        async issuedAgain(modelId: string) {
+          const canRead = async () => !parseBranchModelId(modelId) && !!await accessTo(modelId) && await db.assistantGrantExists(grant.grantId);
+          if (!options.describeFiles || !await canRead()) throw new Error(NOT_YOURS);
+          const files = (await db.files.of(modelId)).filter(file => file.kind === "issued_set" && file.model_id === modelId);
+          if (files.length > 500) throw new Error("Open Files to compare more than 500 issued sets.");
+          const history = laterIssues(files, await options.describeFiles(files));
+          if (!await canRead()) throw new Error(NOT_YOURS);
+          const rows = files.flatMap(file => {
+            const match = history.get(file.id);
+            return match ? match.later.map(next => ({
+              id: file.id, name: file.name, every: match.every, nextId: next.file.id,
+              nextName: next.file.name, issuedAt: next.file.created_at, sheets: [...next.sheets],
+            })) : [];
+          });
+          if (rows.length > 5000) throw new Error("Open Files to compare more than 5,000 reissue rows.");
+          return rows;
+        },
+      } : {}),
+      ...(ifcSurfaces && !cli ? {
         linkedSurfaces: async (_extra: unknown, _project: string, modelId?: string, points?: readonly { xMm: number; yMm: number }[], pins?: readonly string[]) => {
           const branch = modelId && parseBranchModelId(modelId);
           if (modelId && branch && options.canEditCopy) {
             // The linked models are registered on Main. A proposal reads them through its line of
             // open proposals: pinned to the revisions the script names, or as registered now.
             let admitted = false;
-            const read = await options.ifcSurfaces!(branch.baseModelId, async () => {
+            const read = await ifcSurfaces(branch.baseModelId, async () => {
               admitted = await canReadProposalLinks(modelId, branch.baseModelId);
               return admitted;
             }, points, pins ?? "current");
@@ -1024,7 +1065,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
           if (!modelId || branch || pins) {
             return { sources: [], note: COPY_LINKS_UNVERIFIED };
           }
-          return options.ifcSurfaces!(modelId, async () =>
+          return ifcSurfaces(modelId, async () =>
             !!await accessTo(modelId) && await db.assistantGrantExists(grant.grantId), points);
         },
       } : {}),
@@ -1079,7 +1120,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
         return images;
       },
       ...(options.runAnalyses ? { runAnalyses: options.runAnalyses } : {}),
-      ...(options.saveExport
+      ...(saveExport
         ? {
             exportDestinationIssue: (args) => hostedExportDestinationIssue(args.model_id),
             exportFiles: async (_extra, args, model, requests, context) => {
@@ -1105,7 +1146,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
                 // In a process of its own, as pictures are: a long sheet set must never hold up everyone else on this server.
                 pdfPrinter: printPdfsApart,
                 ...(context?.signal ? { signal: context.signal } : {}),
-                ...(requests.some(r => r.target === "pdf") ? { project: { id: modelId, name: modelName } } : {}),
+                ...(requests.some(r => r.target === "pdf" || r.target === "dwg" || r.target === "dxf") ? { project: { id: modelId, name: modelName } } : {}),
                 ...(options.renderer ? { renderer: options.renderer } : {}),
                 async loadBackgrounds(views, signal) {
                   if (!options.ifcPlans) return {};
@@ -1117,7 +1158,7 @@ export function createAssistantTools(options: AssistantToolsOptions): AssistantT
                 async persist(artifact) {
                   await authorizeDownload();
                   if (artifact.request.target === "pdf" && !await allowed()) throw new Error(NOT_YOURS);
-                  const saved = await options.saveExport!({
+                  const saved = await saveExport({
                     personId: person.id,
                     modelId,
                     target: artifact.request.target,

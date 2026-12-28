@@ -13,6 +13,7 @@ import type { AskChange, AskPlace } from '@permitzip/bim-sync/meetings'
 import { askExample } from './meet/ask-example'
 import type { Shown } from './meet/proposed'
 import { WalkLine } from './walk/walk-line'
+import { WalkPeople } from './walk/walk-people'
 import type { CommitOutcome, ConnectionStatus, Presence, SaveState, ScheduleClientPort, ServerMessage, SyncClient } from '@permitzip/bim-sync'
 import type { CategoryView, LoadedReference, ModelViewer3D, Pick, ReferenceItemProperties, ViewerColors, ViewerStats, VisualAssetDecoderConfig } from '@permitzip/bim-viewer-3d'
 import type { EditorHostCapabilities, EditorReferencesPort } from '@permitzip/bim-editor-host'
@@ -424,8 +425,9 @@ export function moveCommandFor(view: { readonly elements: ModelState['elements']
       return k === 'duct_segment' || k === 'tap'
     })
     if (hasLegacyDuct) return 'Nothing in this selection moves on its own; legacy duct moves with its unit.'
-    if (ids.length === 1) {
-      const kind = view.elements[ids[0]!]?.kind
+    const [only] = ids
+    if (ids.length === 1 && only !== undefined) {
+      const kind = view.elements[only]?.kind
       if (typeof kind === 'string') {
         const pretty = (kind.includes('.') ? kind.slice(kind.indexOf('.') + 1) : kind).replace(/_/g, ' ')
         return `${pretty.charAt(0).toUpperCase()}${pretty.slice(1)} cannot be moved by dragging.`
@@ -764,6 +766,7 @@ export class ModelSession {
   private loadingRefLabel: string | null = null
   /** True while a 2D drawing, sheet, or schedule covers the 3D canvas: route previews skip 3D mesh rebuilds. */
   private is2dDrawingActive = false
+  private showPendingSheet: (() => void) | null = null
   /** Element ids touched by the active live preview (`executeCommand`'s `changedIds`), so 2D overlays avoid full-model scans. */
   private previewChangedIds: readonly string[] | null = null
 
@@ -780,11 +783,18 @@ export class ModelSession {
     private readonly visualAssetDecoderConfig?: VisualAssetDecoderConfig,
     /** Reads a picture file of the project, for what is painted on its parts. */
     private readonly projectPicture?: (fileId: string, signal: AbortSignal) => Promise<Uint8Array>,
-  ) {}
+    /** Random source for spreading automatic reconnects (injectable in tests). */
+    private readonly reconnectRandom?: () => number,
+  ) {
+    this.walkPeople = references?.walkPeople && new WalkPeople(references.walkPeople)
+  }
+
+  /** The people the host offers to whoever walks. */
+  private readonly walkPeople: WalkPeople | undefined
 
   /** A picture painted on something: one a loaded surface brings with it, or a file of the project. */
   readonly readPicture = async (fileId: string, signal: AbortSignal): Promise<Uint8Array> => {
-    const own = this.kernel?.meshFileBodies.picture(this.meshFilesOpen?.modelId ?? null, fileId)
+    const own = this.kernel?.meshFileBodies.picture(this.meshFilesOpen?.modelId ?? null, fileId) ?? this.walkPeople?.picture(fileId)
     if (own) return own
     if (!this.projectPicture) throw new Error('this app keeps no pictures')
     return this.projectPicture(fileId, signal)
@@ -830,9 +840,10 @@ export class ModelSession {
         this.emitReferenceLoading(this.loadingRefIds.size > 0 ? this.loadingRefLabel : null)
       }
     }
-    if (this.disposed || this.referencesSuspended || this.is2dDrawingActive || !this.viewer || !this.viewerModule) return
+    const viewer = this.viewer
+    if (this.disposed || this.referencesSuspended || this.is2dDrawingActive || !viewer || !this.viewerModule) return
     const needsLoad = this.desiredReferences.some(
-      (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+      (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
     )
     if (needsLoad) {
       if (this.syncingReferences) {
@@ -868,13 +879,15 @@ export class ModelSession {
   set2dDrawingActive(active: boolean): void {
     if (this.is2dDrawingActive === active) return
     this.is2dDrawingActive = active
+    if (active && !this.disposed) this.showPendingSheet?.()
     if (!active && !this.disposed) {
       if (this.accepted && this.view) {
         this.viewer?.setAuthored(this.accepted, this.preview ?? this.view)
       }
-      if (!this.referencesSuspended && this.viewer && this.viewerModule) {
+      const viewer = this.viewer
+      if (!this.referencesSuspended && viewer && this.viewerModule) {
         const needsLoad = this.desiredReferences.some(
-          (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+          (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
         )
         if (needsLoad) {
           void this.syncReferences(this.desiredReferences).catch((err: unknown) => {
@@ -919,6 +932,7 @@ export class ModelSession {
         console.error('[model-session] a painted picture failed to load', { fileId, why })
         this.events.onActivity(`A picture painted in this model can't be shown (${why}), so the color under it shows instead.`)
       },
+      walkPeople: this.walkPeople,
     })
     if (this.waitingForContent || this.canvasCovered) viewer.setPaused(true)
     return viewer
@@ -1183,9 +1197,10 @@ export class ModelSession {
       await this.syncReferences(this.desiredReferences)
       return
     }
-    if (this.is2dDrawingActive || !this.viewer || this.desiredReferences.length === 0) return
+    const viewer = this.viewer
+    if (this.is2dDrawingActive || !viewer || this.desiredReferences.length === 0) return
     const needsLoad = this.desiredReferences.some(
-      (r) => this.isReferenceVisible(r.id) && !this.viewer!.hasReference(r.id) && !this.referenceAborts.has(r.id),
+      (r) => this.isReferenceVisible(r.id) && !viewer.hasReference(r.id) && !this.referenceAborts.has(r.id),
     )
     if (needsLoad) {
       await this.syncReferences(this.desiredReferences)
@@ -1336,6 +1351,7 @@ export class ModelSession {
 
   /** Close the line to the model server (socket, client, timers) and nothing else. */
   private closeLine() {
+    this.showPendingSheet = null
     this.clearConnectTimer()
     if (this.livenessTimer) clearInterval(this.livenessTimer)
     this.livenessTimer = null
@@ -1368,6 +1384,29 @@ export class ModelSession {
       this.undoSeq = Math.max(this.undoSeq, restored.undoSeq)
       this.emitUndoState()
     }
+    /** The first model, until the shapes in it are worked out. The session is meanwhile as if it hadn't come, and the page answers. */
+    let arriving: ModelState | null = null
+    const show = (view: ModelState) => {
+      arriving = null
+      this.showPendingSheet = null
+      const firstModel = this.view === null
+      this.view = view
+      this.accepted = client.confirmedModel()
+      if (firstModel && this.loadingRefIds.size > 0) this.events.onPhase('')
+      this.redraw()
+      this.askStarterLevel()
+    }
+    const arrive = async (viewer: ModelViewer3D) => {
+      const cancelled = () => client !== this.client || this.disposed || arriving === null
+      this.showPendingSheet = () => { if (arriving && !cancelled()) show(arriving) }
+      // An edit that comes meanwhile leaves little to do again.
+      for (let done: ModelState | null = null; arriving !== null && arriving !== done;) {
+        done = arriving
+        await this.shapesAhead(viewer, done, cancelled)
+        if (cancelled()) return
+      }
+      if (arriving !== null && client === this.client && !this.disposed) show(arriving)
+    }
     const client = new sync.SyncClient(
       {
         send: (data) => {
@@ -1393,12 +1432,10 @@ export class ModelSession {
           if (Date.now() - this.openedAt >= LOADING_SHOWN_AFTER_MS) this.events.onProblem(modelArriving(share))
         },
         onView: (view) => {
-          const firstModel = this.view === null
-          this.view = view
-          this.accepted = client.confirmedModel()
-          if (firstModel && this.loadingRefIds.size > 0) this.events.onPhase('')
-          this.redraw()
-          this.askStarterLevel()
+          if (this.view !== null || !this.viewer || this.is2dDrawingActive) return show(view)
+          const waits = arriving !== null
+          arriving = view
+          if (!waits) void arrive(this.viewer)
         },
         onStatus: (status) => {
           this.status = status
@@ -1453,6 +1490,8 @@ export class ModelSession {
         onDenied: (reason) => {
           this.halted = true
           this.clearConnectTimer()
+          if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+          this.reconnectTimer = null
           const problem = problemForDenied(reason)
           if (problem.kind !== 'no_model') console.error('[building-model] model server refused live editing', { modelId: authority.modelId, reason })
           this.events.onProblem(problem)
@@ -1667,10 +1706,17 @@ export class ModelSession {
   private scheduleReconnect() {
     if (this.disposed || this.halted) return
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    // Draw across the bounded window, not a wider window clipped after drawing:
+    // clipping after the draw would make many clients retry at the same bound.
+    const min = Math.max(RECONNECT_MIN_MS, this.reconnectMs * 0.75)
+    const max = Math.min(RECONNECT_MAX_MS, this.reconnectMs * 1.25)
+    const draw = this.reconnectRandom?.() ?? Math.random()
+    const unit = Number.isFinite(draw) ? Math.max(0, Math.min(1, draw)) : 0.5
+    const delay = Math.round(min + (max - min) * unit)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       void this.openSocket()
-    }, this.reconnectMs)
+    }, delay)
     this.reconnectMs = Math.min(this.reconnectMs * 2, RECONNECT_MAX_MS)
   }
 
@@ -1745,14 +1791,33 @@ export class ModelSession {
     import('../contracts/bim/part-geometry')
       .then((m) => m.initPartGeometry())
       .then(
-        () => {
-          if (!this.disposed) this.redraw()
-        },
+        () => this.redrawShaped(),
         (err: unknown) => {
           console.error('[model-session] geometry engine failed to load', err)
           if (!this.disposed) this.events.onActivity(`Modeled parts show as boxes: the geometry engine didn't load (${err instanceof Error ? err.message : String(err)}). Reload the page to try again.`)
         },
       )
+  }
+
+  /** Redraw once the shapes that changed are worked out. For what comes by itself: an edit is drawn at once. */
+  private async redrawShaped(): Promise<void> {
+    const { viewer, view } = this
+    if (viewer && view && !this.is2dDrawingActive) {
+      const cancelled = () => this.disposed || this.viewer !== viewer || this.view !== view || this.is2dDrawingActive
+      await this.shapesAhead(viewer, view, cancelled)
+      // An edit that came meanwhile has shown them. A sheet opened meanwhile still has to hear of them.
+      if (this.view !== view) return
+    }
+    if (!this.disposed) this.redraw()
+  }
+
+  /** Works out a model's shapes while the page answers. Whatever goes wrong with one is said when it is drawn. */
+  private async shapesAhead(viewer: ModelViewer3D, model: ModelState, cancelled: () => boolean): Promise<void> {
+    try {
+      await viewer.shapesAhead(model, cancelled)
+    } catch (err: unknown) {
+      console.error('[model-session] shapes were not worked out ahead', err)
+    }
   }
 
   /** The elements whose mesh files were last looked for, so a redraw asks again only after the model changes. */
@@ -1797,7 +1862,7 @@ export class ModelSession {
       ({ loaded, missing: all }) => {
         if (!current()) return
         const missing = all.filter((m) => asking.has(m.digest))
-        if (loaded > 0) this.redraw()
+        if (loaded > 0) void this.redrawShaped()
         if (missing.length > 0) {
           console.error('[model-session] mesh files missing', missing)
           this.events.onActivity(`${missing.length === 1 ? '1 imported shape' : `${missing.length} imported shapes`} couldn't be loaded (${missing[0]?.why ?? 'missing'}), so ${missing.length === 1 ? 'its parts are' : 'their parts are'} not drawn.`)
@@ -4430,15 +4495,17 @@ export class ModelSession {
     const view = this.view
     const kernel = this.kernel
     if (!r || !view || !kernel) return { mustLeaveAlongIncoming: false }
-    if (r.points.length >= 2) {
-      const a = r.points[r.points.length - 2]!
-      const b = r.points[r.points.length - 1]!
+    const last = r.points.at(-1)
+    const beforeLast = r.points.at(-2)
+    if (last && beforeLast) {
+      const a = beforeLast
+      const b = last
       if (Math.hypot(b.x - a.x, b.y - a.y) > 1) return { incomingDir: { x: b.x - a.x, y: b.y - a.y }, mustLeaveAlongIncoming: false }
       return { mustLeaveAlongIncoming: false }
     }
-    if (r.points.length === 1 && r.from) {
+    if (last && r.from) {
       const a = r.from.point
-      const b = r.points[0]!
+      const b = last
       if (Math.hypot(b.x - a.x, b.y - a.y) > 1) return { incomingDir: { x: b.x - a.x, y: b.y - a.y }, mustLeaveAlongIncoming: false }
       return { mustLeaveAlongIncoming: false }
     }
@@ -4532,7 +4599,7 @@ export class ModelSession {
   /** The final point a free click lands on: an axis from the previous point (X, Y, 45°, or Z up and down), else the grid, the parts or the architect's model. */
   private routePoint(clientX: number, clientY: number, spec: RouteSpec): (Vec2 & { elevationMm?: number }) | null {
     const pts = this.routePoints(clientX, clientY, spec)
-    return pts && pts.length > 0 ? pts[pts.length - 1]! : null
+    return pts?.at(-1) ?? null
   }
 
   private supportsTurnAtStart(): boolean {
@@ -4882,7 +4949,7 @@ export class ModelSession {
       return `${solved.res.error.message}.${joinedErr ? ` Connecting the two ends another way didn't fit either: ${joinedErr}.` : ''}`
     }
     const { res, worked, auto } = solved
-    const lastPt = points && points.length > 0 ? points[points.length - 1]! : null
+    const lastPt = points?.at(-1) ?? null
     this.preview = res.model
     this.previewChangedIds = res.changedIds
     if (!this.is2dDrawingActive) {
@@ -5761,6 +5828,7 @@ export class ModelSession {
     this.container.classList.remove(CLICK_TAKEN_CLASS)
     this.closeLine()
     this.viewer?.dispose()
+    this.walkPeople?.dispose()
     this.meshFilesOpen?.close()
     this.meshFilesOpen = null
   }

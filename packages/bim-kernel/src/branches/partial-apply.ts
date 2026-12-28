@@ -17,9 +17,10 @@
 import { compareModels, compareModelSnapshots } from "../graph/model-diff";
 import { isLiveElement } from "../store";
 import { asElementId, type BimElement, type Connection, type ElementId, type ModelState } from "../types";
-import { landMergePart } from "./merge";
+import { tryLanding } from "./try-landing";
 import { mergeDependencies, topologyConnections } from "./merge-deps";
 import type { MergeWrite } from "./merge-types";
+import { withModelStatePacks } from "../packs/scope";
 
 /** A malformed selection must never silently turn into a smaller set of changes. */
 export function isPartialApplySelection(value: unknown): value is readonly string[] {
@@ -107,13 +108,14 @@ export function partialApplyPlan(input: PartialApplyInput): PartialApplyPlan {
     const el = after.elements[id];
     records.set(asElementId(id), el && isLiveElement(el) ? el : null);
   }
-  const deps = mergeDependencies(records, {
+  const deps = withModelStatePacks(after, () => mergeDependencies(records, {
+    targetSettings: before.settings,
     connectionsOf: topologyConnections(after),
     targetOf: (id) => {
       const el = before.elements[id];
       return el && isLiveElement(el) ? el : null;
     },
-  });
+  }));
   const missing: PartialApplyDependency[] = [];
   for (const id of kept) {
     for (const need of deps.get(asElementId(id)) ?? []) {
@@ -146,7 +148,7 @@ export function partialApplyPlan(input: PartialApplyInput): PartialApplyPlan {
     add: added.filter(keepsConnection),
     remove: removed.filter(keepsConnection),
   };
-  const landed = landMergePart(before, landing.writes, { add: landing.add, remove: landing.remove }, same ? after.settings : undefined);
+  const landed = tryLanding(before, landing.writes, { add: landing.add, remove: landing.remove }, same ? after.settings : undefined);
   if (!landed.ok) return refuse(base, `The kept changes can't be applied on their own: ${landed.error.message}`);
   // A kept host can move an existing opening during derivation even though
   // the landing never wrote the opening. Check only the rows marked dropped.

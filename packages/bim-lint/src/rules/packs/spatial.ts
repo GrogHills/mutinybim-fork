@@ -1,10 +1,11 @@
-import { DEDICATED_SPACE_RULE, clearanceDepth, clearanceFaceElevation, clearancePurpose, derivedZonesOfHost, derivedZoneTop, disciplineOfCategory, elementsOfKind, hostName, hostState, hostWord, isAnalyticalStandIn, lengthText, partBaseMm, partClearances, partSweep, unitSystemOf, type BimElement, type Discipline, type PartInstance, type PlacedClearance, type PartPosition, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { ADDON_HOSTED_ELEMENT_KINDS, DEDICATED_SPACE_RULE, forEachRingEdge, clearanceDepth, clearanceFaceElevation, clearancePurpose, derivedZonesOfHost, derivedZoneTop, disciplineOfCategory, elementsOfKind, hostName, hostState, hostWord, isAnalyticalStandIn, lengthText, partBaseMm, partClearances, partSweep, unitSystemOf, type BimElement, type Discipline, type PartInstance, type PlacedClearance, type PartPosition, type PartTypeDefinition } from "@permitzip/bim-kernel";
 import { sweepHasReach, sweptEnclosure } from "../../clearance-reach";
-import { openingKeepOutZones, type Opening } from "@permitzip/bim-kernel";
+import { linkedTopAt, openingKeepOutZones, type Opening } from "@permitzip/bim-kernel";
 import { measurePair, prismConvex, type Aabb, type Convex } from "../../geometry/convex";
-import { linkedClearanceMiss, linkedTopAt } from "../../geometry/linked-faces";
+import { linkedClearanceMiss } from "../../geometry/linked-faces";
 import type { BodyRecord } from "../../index-state";
 import { depthText, enoughDepthMm } from "../../measure-bodies";
+import { storedDuct } from "../../stored-mechanical";
 import { convexHull2, sweepWitnessPieces } from "../../shapes";
 import type { LinkedElement, LinkedKind } from "../../types";
 import { clip, feet } from "../format";
@@ -55,7 +56,7 @@ function intruders(ctx: RuleContext, part: PartInstance, box: Aabb): BodyRecord[
   return ctx.bodiesNear(box).filter((b) => {
     if (b.elementId === part.id || b.kind === "roof") return false;
     if (b.linked) return ctx.config.include_linked && !(b.linkedKind && NOT_SOLID.has(b.linkedKind));
-    if (b.elementId === null) return false;
+    if (b.elementId === null || !ctx.coexists(part.id, b.elementId)) return false;
     const el = ctx.model.elements[b.elementId];
     // The linked wall is the physical obstacle. Its analytical copy only bounds rooms for loads.
     if (isAnalyticalStandIn(el)) return false;
@@ -123,21 +124,21 @@ function linkedRelation(ctx: RuleContext, body: BodyRecord, part: PartInstance):
   }
   const ring = convexHull2(pieces.flatMap((piece) => piece.points));
   if (ring.length < 3) return null;
-  const area = Math.abs(ring.reduce((sum, q, i) => {
-    const r = ring[(i + 1) % ring.length]!;
-    return sum + q.x * r.y - r.x * q.y;
-  }, 0)) / 2;
+  let turned = 0;
+  forEachRingEdge(ring, (q, r) => {
+    turned = turned + q.x * r.y - r.x * q.y;
+  });
+  const area = Math.abs(turned) / 2;
   const footprint = (own.max.x - own.min.x) * (own.max.y - own.min.y);
   if (area < 4 * footprint) return null;
-  const sign = Math.sign(ring.reduce((sum, q, i) => {
-    const r = ring[(i + 1) % ring.length]!;
-    return sum + q.x * r.y - r.x * q.y;
-  }, 0));
-  const inside = (x: number, y: number) =>
-    ring.every((q, i) => {
-      const r = ring[(i + 1) % ring.length]!;
-      return sign * ((r.x - q.x) * (y - q.y) - (r.y - q.y) * (x - q.x)) >= -1e-6;
+  const sign = Math.sign(turned);
+  const inside = (x: number, y: number) => {
+    let all = true;
+    forEachRingEdge(ring, (q, r) => {
+      if (!(sign * ((r.x - q.x) * (y - q.y) - (r.y - q.y) * (x - q.x)) >= -1e-6)) all = false;
     });
+    return all;
+  };
   const corners = [[own.min.x, own.min.y], [own.max.x, own.min.y], [own.max.x, own.max.y], [own.min.x, own.max.y]] as const;
   return corners.every(([x, y]) => inside(x, y)) ? "surrounds" : null;
 }
@@ -147,11 +148,11 @@ const SURROUNDS_NOTE = "Unverified, its linked outline wraps the equipment: ";
 
 /** Only use pieces to rule out contact when they cover the obstacle. */
 function piecesCoverObstacle(ctx: RuleContext, obstacle: BimElement | undefined): boolean {
+  const duct = obstacle && storedDuct(obstacle);
+  if (duct) return duct.profile.shape === "rect";
   switch (obstacle?.kind) {
     case "run_segment":
       return obstacle.size.shape === "rect";
-    case "duct_segment":
-      return obstacle.profile.shape === "rect";
     case "run_fitting":
     case "opening":
     case "beam":
@@ -403,6 +404,9 @@ export const clearanceRules: readonly RuleDef[] = [
   },
 ];
 
+/** The kinds the Mechanical add-on stores under bare names. */
+const ADDON_HOSTED: ReadonlySet<string> = new Set(ADDON_HOSTED_ELEMENT_KINDS);
+
 /** The trade an element belongs to, for "foreign to the installation". */
 function disciplineOfElement(ctx: RuleContext, el: BimElement): Discipline | null {
   switch (el.kind) {
@@ -413,15 +417,10 @@ function disciplineOfElement(ctx: RuleContext, el: BimElement): Discipline | nul
     case "run_segment":
     case "run_fitting":
       return el.domain === "conduit" ? "electrical" : el.domain === "duct" ? "mechanical" : "plumbing";
-    case "duct_segment":
-    case "tap":
-    case "elbow":
-    case "terminal":
-    case "equipment":
     case "riser_segment":
       return "mechanical";
     default:
-      return null;
+      return ADDON_HOSTED.has(el.kind) ? "mechanical" : null;
   }
 }
 

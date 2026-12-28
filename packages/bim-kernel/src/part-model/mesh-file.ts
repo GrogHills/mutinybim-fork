@@ -9,7 +9,7 @@ import { parseBranchModelId } from "../branches/types";
 import { modelInForce } from "../packs/scope";
 import type { PartTypeDefinition } from "../parts";
 import { PART_MODEL_SCHEMA_2, type ImportedBodyRef, type PartModel2, type SkinSurfaceRef } from "./schema-2";
-import { isSkinFile, readSkinFile, SKIN_FILE_FORMAT, skinFileInfoSchema, type SkinFile, type SkinFileInfo } from "./skin-file";
+import { isSkinFile, readSkinFile, SKIN_FILE_FORMAT, skinFileInfoSchema, skinPictureDigests, type SkinFile, type SkinFileInfo } from "./skin-file";
 import { storedField } from "../stored-record";
 
 /**
@@ -501,10 +501,14 @@ export function meshFileBodyOf(def: PartTypeDefinition): ImportedBodyRef | null 
   return f.body;
 }
 
-/** The stored files a part type names: its imported bodies' and its skins'. */
+/** The stored files a part type names: its imported bodies' and its skins'. A merge asks this of stored types, so a damaged entry names none. */
 export function storedFilesOf({ model }: Pick<PartTypeDefinition, "model">): readonly Pick<SkinSurfaceRef, "fileId" | "contentHash">[] {
-  const features: readonly AnyFeature[] = model?.features ?? [];
-  return features.flatMap((f): readonly Pick<SkinSurfaceRef, "fileId" | "contentHash">[] => (f.kind === "imported" && f.body.format === MESH_FILE_FORMAT ? [f.body] : f.kind === "skin" && f.surface ? [f.surface] : []));
+  const stored: unknown = model?.features;
+  const features: readonly (AnyFeature | null | undefined)[] = Array.isArray(stored) ? stored : [];
+  return features.flatMap((f): readonly Pick<SkinSurfaceRef, "fileId" | "contentHash">[] => {
+    const file = f?.kind === "imported" && f.body?.format === MESH_FILE_FORMAT ? f.body : f?.kind === "skin" ? f.surface : null;
+    return typeof file?.fileId === "string" ? [file] : [];
+  });
 }
 
 /** The `mesh_file` record ids a part type names. */
@@ -554,7 +558,10 @@ export class MeshFileBodies {
   private readonly forAll = new Set<string>();
   private readonly keys = new Map<string, number>();
   private nextKey = 1;
+  /** The key of every model with no files of its own: 0 until a file is shared with all of them. */
+  private sharedKey = 0;
   private readonly opened = new Map<string, number>();
+  private readonly apart = new Set<string>();
   private release: (() => void) | null = null;
 
   /** Keep a file read from storage under the digest it was asked for, for one model. Returns why not, when it isn't kept. */
@@ -574,7 +581,7 @@ export class MeshFileBodies {
     if (!modelId) return "it wasn't said which model it is for";
     const same = globalThis.crypto?.subtle ? await matchesContentDigest(bytes, digest) : sha384Digest(bytes) === digest;
     if (!same) return "the file doesn't match its digest";
-    const work = this.reading(digest, bytes);
+    const work = this.reading(digest, bytes, await skinPictureDigests(bytes));
     for (let since = performance.now(); ; ) {
       if (!wanted()) return "nobody has this model open any more";
       const step = work.next();
@@ -593,7 +600,9 @@ export class MeshFileBodies {
     const model = heldFor(modelId);
     const held = this.byModel.get(model) ?? new Set<string>();
     this.byModel.set(model, held.add(digest));
-    this.changed();
+    if (!this.apart.has(model)) return this.changed();
+    this.keys.delete(model);
+    this.answer();
   }
 
   /** Keep a file that ships with the product (the Showcase's), for every model. Never a file a person brought. */
@@ -601,6 +610,7 @@ export class MeshFileBodies {
     const why = this.read(digest, bytes);
     if (why) return why;
     this.forAll.add(digest);
+    this.sharedKey = this.nextKey++;
     this.changed();
     return null;
   }
@@ -611,10 +621,10 @@ export class MeshFileBodies {
   }
 
   /** The digest is checked already. */
-  private *reading(digest: string, bytes: Uint8Array): Sliced<string | null> {
+  private *reading(digest: string, bytes: Uint8Array, pictures: readonly string[] | null = null): Sliced<string | null> {
     if (this.files.has(digest)) return null;
     if (isSkinFile(bytes)) {
-      const skin = readSkinFile(digest, bytes);
+      const skin = readSkinFile(digest, bytes, pictures);
       if (typeof skin === "string") return skin;
       this.files.set(digest, { skin });
       return null;
@@ -634,19 +644,22 @@ export class MeshFileBodies {
   private changed(): void {
     this.keys.clear();
     if (this.release) importedBodiesChanged();
-    else {
-      this.release = addImportedBodyFallback({
-        body: (ref) => (ref.format === MESH_FILE_FORMAT ? this.mesh(modelInForce(), ref.contentHash) : null),
-        skin: (digest) => this.skin(modelInForce(), digest),
-        heldKey: () => this.heldKey(modelInForce()),
-      });
-    }
+    else this.answer();
   }
 
-  /** A small number for what this model holds: 0 for nothing, and a new one after any change. It is read for every part drawn. */
+  /** Be a source of shapes for whichever model is being read. */
+  private answer(): void {
+    this.release ??= addImportedBodyFallback({
+      body: (ref) => (ref.format === MESH_FILE_FORMAT ? this.mesh(modelInForce(), ref.contentHash) : null),
+      skin: (digest) => this.skin(modelInForce(), digest),
+      heldKey: () => this.heldKey(modelInForce()),
+    });
+  }
+
+  /** A small number for what this model draws from: 0 for nothing, and a new one after any change. It is read for every part drawn. */
   private heldKey(modelId: string | null): number {
     const model = modelId ? heldFor(modelId) : "";
-    if (!this.byModel.has(model)) return 0;
+    if (!this.byModel.has(model)) return this.sharedKey;
     let key = this.keys.get(model);
     if (key === undefined) this.keys.set(model, (key = this.nextKey++));
     return key;
@@ -688,9 +701,13 @@ export class MeshFileBodies {
    * Say a model is open here, and get back what closes it. When the last one that opened it closes (two tabs' sessions,
    * a model and its branch), its files are forgotten, except one another model holds or one that ships with the product.
    * A model nobody opened this way keeps its files for as long as the process runs.
+   * `apart`: it is read only by name (`withModelInForce`) and is no part of any building, such as the figures people
+   * walk as. A file that comes for it leaves every drawing made so far as it is.
    */
-  open(modelId: string): () => void {
+  open(modelId: string, { apart = false }: { readonly apart?: boolean } = {}): () => void {
     const model = heldFor(modelId);
+    if (apart) this.apart.add(model);
+    this.answer();
     this.opened.set(model, (this.opened.get(model) ?? 0) + 1);
     let closed = false;
     return () => {
@@ -710,12 +727,13 @@ export class MeshFileBodies {
     const held = this.byModel.get(model);
     if (!held) return;
     this.byModel.delete(model);
+    const apart = this.apart.delete(model);
     for (const digest of held) {
       if (this.forAll.has(digest) || [...this.byModel.values()].some((other) => other.has(digest))) continue;
       this.files.delete(digest);
     }
     if (this.files.size === 0) this.clear();
-    else this.changed();
+    else if (!apart) this.changed();
   }
 
   /** What is in memory: files read (each once, however many models hold it), and models holding any. */
@@ -729,8 +747,10 @@ export class MeshFileBodies {
     this.release = null;
     this.files.clear();
     this.byModel.clear();
+    this.apart.clear();
     this.forAll.clear();
     this.keys.clear();
+    this.sharedKey = 0;
   }
 }
 
@@ -790,12 +810,9 @@ export function meshFileDigestsOf(elements: Readonly<Record<string, BimElement>>
   return [...out];
 }
 
-/** The mesh files one part type is drawn from, by digest. */
+/** The stored files one part type is drawn from, by digest: solids and surfaces that bend. */
 export function meshFileDigestsIn(def: PartTypeDefinition): readonly string[] {
-  const model = def.model;
-  if (!model || !("features" in model)) return [];
-  return (model.features as readonly { kind: string; body?: ImportedBodyRef }[]).flatMap(({ kind, body }) =>
-    kind === "imported" && body?.format === MESH_FILE_FORMAT && parseContentDigest(body.contentHash) ? [body.contentHash] : []);
+  return storedFilesOf(def).flatMap(({ contentHash }) => (parseContentDigest(contentHash) ? [contentHash] : []));
 }
 
 /** What loading a model's mesh files found: the files now loaded, and each one that couldn't be, with why. */
@@ -825,7 +842,7 @@ export async function loadMeshFiles(model: Pick<ModelState, "modelId" | "element
       missing.push({ digest, why: "the store has no file with this digest" });
       continue;
     }
-    const why = bodies.add(model.modelId, digest, bytes);
+    const why = await bodies.addInSlices(model.modelId, digest, bytes, { turn: () => new Promise((resolve) => setTimeout(resolve, 0)), wanted: () => true });
     if (why) missing.push({ digest, why });
     else loaded++;
   }

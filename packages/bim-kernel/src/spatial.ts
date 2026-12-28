@@ -699,7 +699,7 @@ function canAcquireWallHost(typeId: string, definition: PartTypeDefinition): boo
  * Discipline-neutral check for whether a part type mounts flush onto a wall
  * finish face (local +Y pointing into the room), by its saved copy alone. Placing and
  * dragging ask `snapsToWall`, which also reads what the library says today:
- * 1. Explicit `definition.hosting` (`"wall_face"` vs `"ceiling"`/`"floor"`/`"free"`).
+ * 1. Explicit `definition.hosting` (`"wall_face"` vs any other mode).
  * 2. Explicit `typeValues.mounting` hint (`wall`/`counter` vs `ceiling`/`floor`).
  * 3. Geometric self-description: plan symbol anchored on `y = 0` extending strictly
  *    into `+Y`, or 3D box geometry whose back face sits flush/recessed at `y = 0`.
@@ -909,6 +909,16 @@ export function hostTopMm(model: ModelState, host: PartHost, point?: Vec2): numb
   }
   if (point && inSlabOpening(slab, point)) return null;
   return slabPlaneMm(model, slab, point);
+}
+
+/** A slab's top plane at a plan point (model elevation, mm), over an opening in it too. */
+export function slabTopElevationMm(model: ModelState, slab: Slab, point: Vec2): number {
+  return slabPlaneMm(model, slab, point) ?? levelElevation(model, undefined, slab.partition?.level);
+}
+
+/** The elevation of a level an element names by id, or by its partition's level name (model elevation, mm). */
+export function storeyElevationMm(model: ModelState, levelId: string | undefined, levelName: string | undefined): number {
+  return levelElevation(model, levelId, levelName);
 }
 
 /** A slab's top plane at a plan point (model elevation, mm), openings or not; null for a sloping slab without a point. */

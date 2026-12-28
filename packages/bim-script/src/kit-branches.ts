@@ -3,7 +3,7 @@ import { assertKnownOptions, knownOptionKeys } from "./option-keys";
 import type { ScriptBranchMergeIntoResolution, ScriptBranchRebaseResolution } from "./output";
 import { isReadonlyArray, branchApprovalsOf, hasMergeResolutionValue, mergeIncludeIdsSchema, mergeIntoResolutionsInputSchema, MAX_MERGE_RESOLUTIONS, undoneRevisions, type BranchApprovals } from "@permitzip/bim-kernel";
 import type { SliceBranchQuestions } from "./branch-questions";
-import type { ScriptUndoHistory, SliceBranchInfo } from "./slice";
+import type { ScriptUndoHistory, SliceBranchInfo, SliceVariantReview } from "./slice";
 import { ScriptBuildError, onWorkingIfAny, recordBranchAction, workingSlice } from "./working";
 
 /**
@@ -201,6 +201,13 @@ export const branches = {
     return known ? [...known] : [];
   },
 
+  /** Check the declared selection only. Never open another model from the sandbox. */
+  orderedVariants(ctx: ScriptContext): SliceVariantReview {
+    const slice = workingSlice(ctx, "branches.orderedVariants");
+    if (!slice?.reads.orderedVariants) throw new ScriptBuildError("branches.orderedVariants: declare the base, order and selected ids in reads.orderedVariants.");
+    return slice.orderedVariants ?? { state: "not_reviewed", reason: "unavailable" };
+  },
+
   /**
    * Messages between branches: questions still open on the model's other branches and Main, and replies there to
    * questions asked here. Needs `reads: { branchQuestions: true }` (or a list of branches). `waiting` ones are asked of
@@ -357,6 +364,8 @@ export const branches = {
    * the lock's kind, reason and who locked it), since landing it would be refused. The branch approval rule
    * applies, and each merge lands as one revision on the target. Resolve conflicts with `resolutions` (`ours` = target, `theirs` =
    * source, `custom` = `value`); `ours` on a whole element also keeps the target's copy of one without a conflict.
+   * A record the source deleted that the target got from it through another branch or Main is removed too. Without
+   * proof of that it stays, and the answer lists it in `not_deleted`.
    */
   mergeInto(ctx: ScriptContext, spec: BranchMergeIntoSpec): void {
     const target = validateBranchText(spec?.target, "Merge target", 80);

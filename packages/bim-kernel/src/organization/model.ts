@@ -1,4 +1,5 @@
 import { GLOBAL_LEVEL, partitionMembers } from "../partition";
+import { readingKinds } from "../elements/reads";
 import { elementReader, slotReaderOf } from "../store";
 import type { BimElement, ElementId, ModelState, Partition, Vec2, ViewElement } from "../types";
 import type { DisciplineDef } from "../disciplines/types";
@@ -343,8 +344,10 @@ export const DEFAULT_PHASE_FILTER_ID = "pf-all";
 export const ORGANIZATION_SETTINGS_ID = "organization-settings";
 export const ORGANIZATION_ROUTING_ZONES_ID = "organization-routing-zones";
 
+const GENERAL_ENTRY: GroupEntry = { type: "group", name: "General", color: "#64748b", description: "Everything not put in another group.", locked: false, defaultVisibility: "show", order: 0 };
+
 export const DEFAULT_GROUPS: ReadonlyArray<{ readonly id: string; readonly entry: GroupEntry }> = [
-  { id: DEFAULT_GROUP_ID, entry: { type: "group", name: "General", color: "#64748b", description: "Everything not put in another group.", locked: false, defaultVisibility: "show", order: 0 } },
+  { id: DEFAULT_GROUP_ID, entry: GENERAL_ENTRY },
   { id: "grp-existing", entry: { type: "group", name: "Existing to remain", color: "#a16207", description: "Existing work that stays.", locked: false, defaultVisibility: "show", order: 1 } },
   { id: "grp-new", entry: { type: "group", name: "New work", color: "#2563eb", description: "Work this project adds.", locked: false, defaultVisibility: "show", order: 2 } },
   { id: "grp-demolition", entry: { type: "group", name: "Demolition", color: "#dc2626", description: "Work this project removes.", locked: false, defaultVisibility: "show", order: 3 } },
@@ -514,10 +517,14 @@ function order(entry: OrganizationEntry): number {
  * element record.
  */
 export function organizationOf(model: Pick<ModelState, "elements" | "connections">): Organization {
-  const cached = cache.get(model.elements);
+  const known = cache.get(model.elements);
+  if (known) return known;
+  // Asked of a view that notes what is read: it notes the kind, and the model's own answer serves.
+  const elements = readingKinds(model.elements, ["organization"]);
+  const cached = cache.get(elements);
   if (cached) return cached;
   const stored = new Map<string, OrganizationElementRecord>();
-  for (const el of partitionMembers(model, (p) => p.zone === ORGANIZATION_ZONE)) {
+  for (const el of partitionMembers({ elements, connections: model.connections }, (p) => p.zone === ORGANIZATION_ZONE)) {
     if (el.kind === "organization") stored.set(el.id, el);
   }
   const groups = merge(DEFAULT_GROUPS, stored, "group");
@@ -612,7 +619,7 @@ export function groupIdOf(org: Organization, el: BimElement): string {
 
 /** The element's group record. */
 export function groupOf(org: Organization, el: BimElement): Resolved<GroupEntry> {
-  return org.groupById.get(groupIdOf(org, el)) ?? org.groups[0] ?? { id: DEFAULT_GROUP_ID, entry: DEFAULT_GROUPS[0]!.entry, builtIn: true };
+  return org.groupById.get(groupIdOf(org, el)) ?? org.groups[0] ?? { id: DEFAULT_GROUP_ID, entry: GENERAL_ENTRY, builtIn: true };
 }
 
 export function phaseCreatedOf(org: Organization, el: BimElement): string {
@@ -654,6 +661,24 @@ export function phasesCoexist(org: Organization, a: BimElement, b: BimElement): 
   const ca = org.phaseIndex.get(phaseCreatedOf(org, a)) ?? 0;
   const cb = org.phaseIndex.get(phaseCreatedOf(org, b)) ?? 0;
   return lastStandingPhase(org, a, ca) >= cb && lastStandingPhase(org, b, cb) >= ca;
+}
+
+/**
+ * Phases to give a new element that must stand exactly while both owners do.
+ * Check coexistence first: demolition in a phase normally precedes new work,
+ * but a temporary owner both starts and ends in that phase.
+ */
+export function sharedPhases(org: Organization, a: BimElement, b: BimElement): { phaseCreated: string; phaseDemolished: string | null } | null {
+  if (!isOrganized(a) || !isOrganized(b) || !phasesCoexist(org, a, b)) return null;
+  const startA = phaseCreatedOf(org, a);
+  const startB = phaseCreatedOf(org, b);
+  const endA = phaseDemolishedOf(org, a);
+  const endB = phaseDemolishedOf(org, b);
+  const index = (id: string) => org.phaseIndex.get(id) ?? 0;
+  return {
+    phaseCreated: index(startA) >= index(startB) ? startA : startB,
+    phaseDemolished: endA === null || (endB !== null && index(endB) < index(endA)) ? endB : endA,
+  };
 }
 
 /** Last phase in which the element stands during new work. Temporary work stands in its creation phase. */

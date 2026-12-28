@@ -3,7 +3,7 @@ import { DEFAULT_CUT_HEIGHT_MM, DEFAULT_RCP_CUT_HEIGHT_MM, resolveViewProps } fr
 import { modelLevels, viewFloorMm, viewLevelNames, viewModelLevel } from "../levels";
 import { levelOf } from "../fields/providers/level-room";
 import { DOCUMENT_ZONE, forEachPartitionMember, partitionMembers, partitionOf } from "../partition";
-import { displayContextOf, displayResolver, type DisplayResolver } from "../organization/model";
+import { displayContextOf, displayResolver, type DisplayContext, type DisplayResolver, type ElementDisplay } from "../organization/model";
 import { phaseStandingOf, type PhaseStanding } from "../organization/standing";
 import { elementValues, elementsOfKind, recordsOfKinds } from "../store";
 import { type BimElement, type Level, type ModelState, type ViewElement } from "../types";
@@ -11,8 +11,10 @@ import { kindRowOf, storedField } from "../kinds";
 import { classesOnOtherLevels, classOnLevels } from "../registry/class-plan-graphics-point";
 import { elementKindTable } from "../registry/element-kind-point";
 import { isBuildingStoryLevel, isRoofDatumLevel } from "../routing/levels-across";
+import { carriesRiser } from "../routing/run-direction";
 import { classesHiddenAboveCut, elementClass, elementLook } from "../categories/element";
 import { activeCategoryRegistry } from "../categories/registry";
+import { lookTone } from "../categories/resolve";
 import { componentBaseMm, componentHeightMm, keepsOwnHeight } from "../elements/component-box";
 import { elementSolid, kindHasBody, roughPartHeights, type ElementSolid } from "./solids";
 import { columnVerticalSpan } from "../placement/top-tie";
@@ -21,6 +23,41 @@ import { viewDrawsBox } from "../layout/view-graphics-point";
 /** The view's group and phase display for each element. */
 export function organizationDisplay(model: ModelState, view: Pick<ViewElement, "viewType" | "props">): DisplayResolver {
   return displayResolver(model, displayContextOf(view));
+}
+
+/** The view discipline's default tone for an element; shared by printed and live 3D views. */
+export function disciplineTone(view: Pick<ViewElement, "props">, el: BimElement): "ink" | "halftone" {
+  const discipline = view.props?.discipline;
+  if (!discipline) return "ink";
+  // A view of a parent discipline (Fire protection) keeps its children (fire alarm and the rest) in ink.
+  return disciplineCovers(discipline, partitionOf(el).discipline) ? "ink" : "halftone";
+}
+
+const SHOWN: ElementDisplay = Object.freeze({ visible: true, halftone: false, dashed: false });
+const HALFTONE: ElementDisplay = Object.freeze({ ...SHOWN, halftone: true });
+const DASHED_HALFTONE: ElementDisplay = Object.freeze({ ...HALFTONE, dashed: true });
+const HIDDEN: ElementDisplay = Object.freeze({ ...SHOWN, visible: false });
+
+/**
+ * How a view draws an element: by its group and phase, then by the view's own
+ * Visibility/Graphics (things hidden one by one, categories, tones). The one
+ * answer the printed views, the live model and a guest's copy all give.
+ *
+ * Without `ctx`, groups and phases don't matter; without `view`, its switches
+ * don't. Whoever has to know which records decided it passes `elements` to
+ * read them through.
+ */
+export function viewElementDisplay(model: Pick<ModelState, "elements" | "connections">, ctx: DisplayContext | null, view: Pick<ViewElement, "props"> | null): (el: BimElement, elements?: ModelState["elements"]) => ElementDisplay {
+  const organized = ctx ? displayResolver(model, ctx) : null;
+  return (el, elements = model.elements) => {
+    const own = organized ? organized(el) : SHOWN;
+    if (!own.visible || !view) return own;
+    const look = elementLook({ elements }, view, el);
+    if (!look.visible) return HIDDEN;
+    // An explicit category tone wins; otherwise the view's discipline leaves the others as halftone context.
+    if (own.halftone || lookTone(look, disciplineTone(view, el)) !== "halftone") return own;
+    return own.dashed ? DASHED_HALFTONE : HALFTONE;
+  };
 }
 
 /** What stands in the view's phase, for the joins and cuts it draws. */
@@ -58,7 +95,7 @@ export function viewLevelElements(model: ModelState, view: Pick<ViewElement, "vi
 /** Elements drawn in `view` (honouring view templates, discipline, category/system visibility, view range, reached elements from adjacent levels, and phase filters). */
 export function visibleViewLevelElements(model: ModelState, rawView: Pick<ViewElement, "viewType" | "props">, onlyIds?: ReadonlySet<string>): BimElement[] {
   const view = rawView.props?.viewTemplateId ? { ...rawView, props: resolveViewProps(model.elements, rawView).props } : rawView;
-  const shownAs = organizationDisplay(model, view);
+  const drawnAs = viewElementDisplay(model, displayContextOf(view), view);
   const isPlan = view.viewType === "floor_plan" || view.viewType === "ceiling_plan";
   const outsideRange = isPlan ? planViewRangeExcludes(model, view) : null;
   const aboveCut = isPlan ? planCutLeavesOut(model, view) : null;
@@ -76,9 +113,8 @@ export function visibleViewLevelElements(model: ModelState, rawView: Pick<ViewEl
     seen.add(el.id);
     if ("deleted" in el && el.deleted) continue;
     if (isPlan && leftOutOfDisciplineView(view, el)) continue;
-    if (!elementLook(model, view, el).visible) continue;
+    if (!drawnAs(el).visible) continue;
     if (reached?.has(el.id) ? aboveCut?.(el) : outsideRange?.(el)) continue;
-    if (!shownAs(el).visible) continue;
     out.push(el);
   }
   return out;
@@ -254,6 +290,14 @@ export function standsAboveCut(model: ModelState, view: Pick<ViewElement, "viewT
   };
 }
 
+/** A part below the view range can still be drawn as a screened floor reference. */
+export function screenedFloorUnderlay(model: ModelState, view: Pick<ViewElement, "viewType" | "props">, el: BimElement, floor: number): boolean {
+  if (el.kind !== "part" || view.viewType !== "ceiling_plan" || !view.props?.showFloorUnderlay) return false;
+  if (view.props.discipline && disciplineCovers(view.props.discipline, partitionOf(el).discipline)) return false;
+  const z = elementHeightRange(model, el, floor);
+  return !!z && z[1] <= floor + planCutHeightMm(view) + 1 && z[1] >= floor - 10;
+}
+
 /**
  * What a plan leaves out by height, as one test, shared by the printed plan, picking and the live
  * model so they always agree: outside its view range (`planHeightRangeExcludes`), or a cover or framing above its cut (`planCutLeavesOut`).
@@ -261,7 +305,9 @@ export function standsAboveCut(model: ModelState, view: Pick<ViewElement, "viewT
 export function planViewRangeExcludes(model: ModelState, view: Pick<ViewElement, "viewType" | "props">): ((el: BimElement) => boolean) | null {
   const range = planHeightRangeExcludes(model, view);
   const aboveCut = planCutLeavesOut(model, view);
-  return range && aboveCut ? (el) => range(el) || aboveCut(el) : (range ?? aboveCut);
+  if (!range) return aboveCut;
+  const floor = viewFloor(model, view);
+  return el => !!aboveCut?.(el) || (range(el) && !screenedFloorUnderlay(model, view, el, floor));
 }
 
 /**
@@ -435,10 +481,10 @@ function cachedMemberHeightRange(model: ModelState, el: BimElement): readonly [n
   return z;
 }
 
-/** Each element with the floor of the level it stands on (legacy walls and columns are placed from it). */
-export function otherLevelReach(model: ModelState, view: Pick<ViewElement, "viewType" | "props">, selected?: readonly BimElement[]): Array<{ readonly el: BimElement; readonly floorMm: number }> {
-  const reach = planReachRange(model, view);
-  if (!reach) return [];
+/** The other levels whose work can reach into a plan's heights, by name, with each one's floor. */
+export function otherLevelFloors(model: ModelState, view: Pick<ViewElement, "viewType" | "props">, reach = planReachRange(model, view)): ReadonlyMap<string, number> {
+  const floors = new Map<string, number>();
+  if (!reach) return floors;
   const own = viewLevelNames(model, view.props?.level, view.props?.levelElevationMm) ?? new Set<string>();
   const others = modelLevels(model).filter((l) => !own.has(l.name));
   let belowStory = -Infinity;
@@ -453,8 +499,22 @@ export function otherLevelReach(model: ModelState, view: Pick<ViewElement, "view
   // datum (e.g. L1 Ceiling at 9'-0") never blocks elements hosted on the story below (Level 1)
   // that rise into this floor's under-slab / floor-plan range.
   const below = belowStory > -Infinity ? belowStory : belowAny;
-  const floors = new Map<string, number>();
   for (const l of others) if (l.elevationMm <= reach.highMm && l.elevationMm >= below) floors.set(l.name, l.elevationMm);
+  return floors;
+}
+
+/** What a plan can show of any level: the kinds and component classes `levelElements` adds, and the pieces that say which way a riser goes. Read once, in the model's own pack scope. */
+export function drawnOffTheirLevel(): (el: BimElement) => boolean {
+  const kinds = new Set(["grid", "column", ...elementKindTable().kinds.filter((k) => kindRowOf(k)?.spansLevels)]);
+  const classes = classesOnOtherLevels();
+  return (el) => kinds.has(el.kind) || carriesRiser(el) || (el.kind === "component" && el.classId !== undefined && classes.has(el.classId));
+}
+
+/** Each element with the floor of the level it stands on (legacy walls and columns are placed from it). */
+export function otherLevelReach(model: ModelState, view: Pick<ViewElement, "viewType" | "props">, selected?: readonly BimElement[]): Array<{ readonly el: BimElement; readonly floorMm: number }> {
+  const reach = planReachRange(model, view);
+  if (!reach) return [];
+  const floors = otherLevelFloors(model, view, reach);
   if (floors.size === 0) return [];
   const out: Array<{ el: BimElement; floorMm: number }> = [];
   const accepts = (p: ReturnType<typeof partitionOf>) => p.zone !== DOCUMENT_ZONE && floors.has(p.level);

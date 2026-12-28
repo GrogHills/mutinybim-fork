@@ -1,4 +1,5 @@
 import { elementClass } from "../categories/element";
+import { beamDepthScale } from "../elements/beam-depth";
 import { statedBeamDimensions } from "../elements/read";
 import { elementTypeValue } from "../elements/types";
 import { elementsOfKind } from "../store";
@@ -79,7 +80,10 @@ function wallFaceAreaM2(wall: Wall, lengthM: number): number | null {
   }
   // Imported plan endpoints and station distances round independently to
   // mm. A larger discrepancy means the profile no longer fits the line.
-  if (profile[0]!.atMm !== 0 || Math.abs(profile[profile.length - 1]!.atMm - lengthM * MM_PER_M) > 2) return null;
+  const first = profile[0];
+  const last = profile[profile.length - 1];
+  if (first === undefined || last === undefined) throw new Error(`Wall ${wall.id}'s profile is missing its first or last station.`);
+  if (first.atMm !== 0 || Math.abs(last.atMm - lengthM * MM_PER_M) > 2) return null;
   const areaMm2 = profileAreaMm2(profile, (s) => s.topMm - s.baseMm);
   return areaMm2 === null ? null : areaMm2 / MM2_PER_M2;
 }
@@ -274,7 +278,7 @@ const BEAM_RULE: MeasureRuleDef = {
   measures: [
     primary({ ...LENGTH, from: "centreline length, slope included" }),
     COUNT,
-    { key: "qto.volume", kind: "volume", unit: "m3", from: "width × vertical depth × plan length (its own size, else its type's; its own section outline's area when it has one)", label: "Volume" },
+    { key: "qto.volume", kind: "volume", unit: "m3", from: "width × vertical depth × plan length (its own size, else its type's; its own section outline's area when it has one). A sloped beam whose depth is square to it: width × depth × sloped length", label: "Volume" },
     MASS_LINEAR,
   ],
   measure(el, elements) {
@@ -283,12 +287,12 @@ const BEAM_RULE: MeasureRuleDef = {
     const length = lengthMm / MM_PER_M;
     const out: Record<string, number> = { "qto.length": length, "qto.count": 1 };
     // The kernel's beam is a rectangle; a pack rule for a sectioned class (or a named catalogue section) measures its own section.
-    // Its depth is plumb, so a sloped beam's prism is the plan length × that depth. An unstated size has no volume:
+    // Its ends are plumb, so a sloped beam's prism is the plan length × its vertical depth. An unstated size has no volume:
     // the drawing's 200 × 400 mm placeholder is no quantity to price.
     // A beam with its own section (an imported I, L or angle) is that outline's area, swept with plumb ends like its box.
     const size = statedBeamDimensions(elements, el);
     const areaMm2 = memberSectionAreaMm2(el) ?? (size ? size.widthMm * size.depthMm : null);
-    if (areaMm2 !== null) out["qto.volume"] = (areaMm2 * planMm) / (MM2_PER_M2 * MM_PER_M);
+    if (areaMm2 !== null) out["qto.volume"] = (areaMm2 * beamDepthScale(el) * planMm) / (MM2_PER_M2 * MM_PER_M);
     withLinearMass(out, elements, el, length);
     return out;
   },

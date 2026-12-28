@@ -52,7 +52,7 @@ const CLASSIFICATIONS: Readonly<Record<string, RecipePlanning>> = {
   "Schematic development pro forma from the model": { stage: "check" },
   "Concrete footings and columns (ACI 318-19)": { stage: "check", packs: ["struct"] },
   "Prestressed precast member check": { stage: "check", packs: ["struct"] },
-  "Wood beam, header or joist check (NDS 2018)": { stage: "check", packs: ["struct"] },
+  "Wood beam, header or joist check (NDS 2018 or 2024)": { stage: "check", packs: ["struct"] },
   "Receptacles by code spacing": { stage: "model", packs: ["electrical"] },
   "Room and space schedules": { stage: "document" },
   "Stack DFU schedule": { stage: "document", packs: ["plumbing_gas"] },
@@ -87,6 +87,7 @@ const CLASSIFICATIONS: Readonly<Record<string, RecipePlanning>> = {
   "Hosted model branching": { stage: "setup" },
   "Photorealistic rendering, PBR materials & walkthroughs": { stage: "document" },
   "Pool, fountain or pond (water as a material)": { stage: "model", packs: ["civil", "architecture"] },
+  "A building-type starter with a rule trace": { stage: "model", packs: ["architecture"] },
   "Precast concrete framing and its concrete volume": { stage: "model", packs: ["struct"] },
   "Beam concrete volume": { stage: "document", packs: ["struct"] },
   "Steel members with their own section": { stage: "model", packs: ["struct"] },
@@ -94,6 +95,7 @@ const CLASSIFICATIONS: Readonly<Record<string, RecipePlanning>> = {
   "A railing of many pieces": { stage: "model" },
   "Line-of-sight study": { stage: "check" },
   "Path of travel past furniture": { stage: "check" },
+  "Suggest a room layout as a script": { stage: "model" },
   "A chart on a sheet": { stage: "document" },
 } satisfies Record<AuthoredRecipeName, RecipePlanning>;
 

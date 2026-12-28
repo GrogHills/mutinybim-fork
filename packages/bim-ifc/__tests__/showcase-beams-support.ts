@@ -27,7 +27,7 @@ export function showcaseBeamInventory(originals: readonly Beam[]) {
   // S-602 uses material-tagged rectangular beams without catalogue sections.
   // They must keep their geometry without inflating the classified steel count.
   const connectivity = level.filter((beam) => beam.groupId === "group-s602-steel-bay");
-  expect(connectivity.map((beam) => beam.id).sort()).toEqual(["st-b-1", "st-b-2", "st-g-1", "st-g-2"]);
+  expect(connectivity.map((beam) => beam.id).sort()).toEqual(["st-b-1", "st-b-2", "st-b-3", "st-g-1", "st-g-2", "st-girt-1"]);
   // S-522's stretched joists and girder have rectangular sections. Check
   // their axes separately and never add them to the steel conversion count.
   const stretched = level.filter((beam) => beam.id.startsWith("s522-"));
@@ -38,10 +38,17 @@ export function showcaseBeamInventory(originals: readonly Beam[]) {
   // its stud wall carry no class or section. Check their size and axes separately, outside the steel count.
   const shell = level.filter((beam) => beam.groupId === "group-a203-shell" || beam.groupId === "group-a204-studs");
   expect(shell.map((beam) => beam.id).sort()).toEqual(["a203-beam-1", "a203-beam-2", "a204-header-1"]);
+  // The rolled beam S-636's steel joists hang from. It is not part of the campus steel.
+  const joistBeam = level.filter((beam) => beam.id.startsWith("s636-"));
+  expect(joistBeam.map((beam) => beam.id)).toEqual(["s636-b1"]);
+  // G-962 uses a plain rectangular beam to show a hard duct clash, outside the steel count.
+  const feedback = level.filter((beam) => beam.groupId === "group-g962-feedback-log");
+  expect(feedback.map((beam) => beam.id)).toEqual(["g962-beam-b1"]);
+  expect(feedback[0]).toMatchObject({ classId: "struct.beam", widthMm: 203, depthMm: 457 });
   const bay = level.filter((beam) => beam.id.startsWith("pc-"));
   expect(bay.map((beam) => beam.id).sort()).toEqual(["pc-dt-1", "pc-dt-2", "pc-it-1", "pc-it-2"]);
   const timber = level.filter((beam) => beam.id.startsWith("s508-"));
   expect(timber.map((beam) => beam.id).sort()).toEqual(["s508-beam-1", "s508-beam-2", "s508-beam-3", "s508-beam-4"]);
-  expect(level.length - studyBeams.length - moved.length - stretched.length - connectivity.length - shell.length - plates.length).toBe(84);
-  return { level, edge, plates, rafters, steelCount: 74 + studyBeams.length, stretched, moved, connectivity, shell, bay, timber, statedBay };
+  expect(level.length - studyBeams.length - moved.length - stretched.length - connectivity.length - shell.length - plates.length - joistBeam.length - feedback.length).toBe(84);
+  return { level, edge, plates, rafters, steelCount: 74 + studyBeams.length + joistBeam.length, stretched, moved, connectivity, shell, feedback, bay, timber, statedBay };
 }

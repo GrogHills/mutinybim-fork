@@ -1,3 +1,4 @@
+import { withDefaultModelStatePacks } from "../packs/scope";
 import { lengthLabelSchema, lengthLabelText } from "../length-label";
 import { lengthText, paperLengthText, paperSizeText, unitSystemOf, type UnitSystem } from "../display-units";
 import { pushTo } from "../collections";
@@ -18,10 +19,10 @@ import { parseLinkedElementKey } from "../reference-geometry/index-geometry";
 import { ANNOTATION_LINKED_ANCHORS_FEATURE } from "../reference-geometry/linked-anchors";
 import { TAGS_MASK_LEADER_FEATURE } from "../organization/model";
 import { DIMENSION_FIXED_UNITS_FEATURE, DIMENSION_TEXT_FEATURE, PLACEMENT_ANCHORS_FEATURE } from "../contract-features";
-import { DIAGRAM_FAULT_CURRENT_FEATURE, DIAGRAM_FILTERS_FEATURE, DIAGRAM_LINK_LOADS_FEATURE, DIAGRAM_SCHEMATIC_HINTS_FEATURE } from "../diagrams/definition";
+import { DIAGRAM_FAULT_CURRENT_FEATURE, DIAGRAM_FILTERS_FEATURE, DIAGRAM_LINK_LOADS_FEATURE, DIAGRAM_PIPING_HINTS_FEATURE, DIAGRAM_SCHEMATIC_HINTS_FEATURE } from "../diagrams/definition";
 import { newViewGraphicsHints, viewGraphicsHintsRefusal, viewGraphicsRowByKey, type ViewGraphicsHints } from "../layout/view-graphics-point";
 import { SCHEDULE_LIST_FILTER_OPS, SCHEDULE_VALUE_FILTER_OPS, normalizeScheduleDefinitionV2, staticScheduleSourceSchema } from "../schedules/definition";
-import { SCHEDULE_AUTO_COUNT_FEATURE } from "../schedules/definition";
+import { SCHEDULE_AUTO_COUNT_FEATURE, SCHEDULE_COLUMN_ALIGNMENTS, SCHEDULES_COLUMN_ALIGN_FEATURE, type ScheduleDefinitionV2 } from "../schedules/definition";
 import { SCHEDULES_LIST_FILTERS_FEATURE, isListFilter, listFilterValues, singleFilterValue } from "../schedules/filter-list";
 import { SCHEDULE_FOOTER_NOTE_MAX_LENGTH, SCHEDULE_FOOTER_NOTES_MAX_ITEMS } from "../schedules/engine/steps";
 import {
@@ -55,7 +56,9 @@ import {
   SURFACE_COLORS,
   VIEW_3D_ANNOTATIONS_FEATURE,
   VIEW_CUT_FILL_FEATURE,
+  VIEW_EMBEDDED_BEYOND_FEATURE,
   VIEW_GRID_HEADS_FEATURE,
+  VIEW_MARKER_LEVEL_FEATURE,
   VIEW_HIDDEN_ELEMENTS_FEATURE,
   VIEW_PROFILE_FEATURE,
   VIEW_PLACEMENTS_FEATURE,
@@ -289,6 +292,7 @@ const scheduleColumnBase = {
   hideWhenEmpty: z.boolean().optional(),
   width: z.number().finite().min(20).max(2000).optional(),
   widthMm: z.number().min(8).max(200).optional(),
+  align: z.enum(SCHEDULE_COLUMN_ALIGNMENTS).optional(),
   highlights: z.array(z.object({ when: scheduleFormula, tone: z.enum(["warning", "danger"]), reason: z.string().trim().min(1).max(200) }).strict()).max(8).readonly().optional(),
 };
 /** One condition: a single value, or a list of them for `in` and `not_in`. */
@@ -419,7 +423,8 @@ const gridHeadsSchema = z
 
 const viewPropsPatchObject = z
   .object({
-    level: z.string().min(1).max(40),
+    level: z.string().min(1).max(40).nullable(),
+    markerLevelId: id.nullable(),
     levelElevationMm: z.number().finite().min(-100000).max(1000000),
     scale,
     cutHeightMm: z.number().finite().min(0).max(30000),
@@ -475,6 +480,7 @@ const viewPropsPatchObject = z
     categoryOverrides: z.record(categoryIdSchema, categoryOverrideSchema).refine((o) => Object.keys(o).length <= MAX_CATEGORY_OVERRIDES, `A view can set at most ${MAX_CATEGORY_OVERRIDES} categories.`),
     cutPattern: z.enum(CUT_PATTERNS),
     cutFill: z.enum(CUT_FILLS),
+    embeddedBeyond: z.boolean(),
     section: sectionSchema,
     profile: profileViewSpecSchema,
     chart: chartDefinitionSchema,
@@ -538,6 +544,17 @@ const viewPropsPatch = viewPropsPatchObject.superRefine((patch, ctx) => {
 /** A set_view_properties change: present fields replace; `discipline: null` clears it. Add-ons' records (`ViewGraphicsHints`) replace whole. */
 export type ViewPropsPatch = z.infer<typeof viewPropsPatch> & ViewGraphicsHints;
 
+const MARKER_LEVEL_UNREAD = "The model server or another open page is an older version. Update it before setting a separate marker level.";
+
+function checkMarkerLevel(reader: TrackedReader, viewType: ViewElement["viewType"], patch: ViewPropsPatch | undefined, viewId: string): void {
+  if (patch?.level !== null && patch?.markerLevelId === undefined) return;
+  if (viewType !== "section" && viewType !== "elevation") fail("Only a section or elevation can clear its level or set a separate marker level.", [viewId]);
+  if (patch.markerLevelId != null) {
+    if (!peerReads(VIEW_MARKER_LEVEL_FEATURE)) fail(MARKER_LEVEL_UNREAD, [viewId]);
+    live(reader, patch.markerLevelId, "level", "Marker level");
+  }
+}
+
 const GRID_HEADS_UNREAD = "Grid head settings can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.";
 
 /** Older peers can edit a scale or symbol without touching grid heads. A null reset writes auto. */
@@ -546,6 +563,8 @@ function checkGridHeadsPatch(gridHeads: unknown, viewId: string): void {
 }
 
 const CUT_FILL_UNREAD = "Cut fills by material can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
+
+const EMBEDDED_BEYOND_UNREAD = "Embedded parts past the cut can't be saved on a view yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 
 const SURFACE_COLORS_UNREAD = "Color or gray surfaces can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.";
 
@@ -597,10 +616,17 @@ export function documentRestoreRefusal(restored: BimElement, current: BimElement
     const unread = walkerWriteRefusal({ ...restored.props, walkProfile: restored.props?.walkProfile ?? null }, current?.kind === "view" && !current.deleted ? current.props : undefined, peersReadStoredFeature);
     if (unread) return unread;
   }
+  if (restored.kind === "view_template" && (restored.props as ViewProps | undefined)?.markerLevelId !== undefined) return "A marker level belongs to an individual section or elevation.";
+  if (restored.kind === "view" && restored.props?.markerLevelId !== undefined) {
+    if (restored.viewType !== "section" && restored.viewType !== "elevation") return "Only a section or elevation has a marker level.";
+    const prior = current?.kind === "view" && !current.deleted ? current.props?.markerLevelId : undefined;
+    if (prior !== restored.props.markerLevelId && !peersReadStoredFeature(VIEW_MARKER_LEVEL_FEATURE)) return MARKER_LEVEL_UNREAD;
+  }
   if (restored.props?.gridHeads && !peersReadStoredFeature(VIEW_GRID_HEADS_FEATURE)) {
     if (!existing?.gridHeads || canonicalJson(existing.gridHeads) !== canonicalJson(restored.props.gridHeads)) return GRID_HEADS_UNREAD;
   }
   if (restored.props?.cutFill !== undefined && restored.props.cutFill !== existing?.cutFill && !peersReadStoredFeature(VIEW_CUT_FILL_FEATURE)) return CUT_FILL_UNREAD;
+  if (restored.props?.embeddedBeyond !== undefined && restored.props.embeddedBeyond !== existing?.embeddedBeyond && !peersReadStoredFeature(VIEW_EMBEDDED_BEYOND_FEATURE)) return EMBEDDED_BEYOND_UNREAD;
   if (restored.props?.surfaceColors !== undefined && restored.props.surfaceColors !== existing?.surfaceColors && !peersReadStoredFeature(VIEW_SURFACE_COLORS_FEATURE)) return SURFACE_COLORS_UNREAD;
   if (restored.kind === "view" && restored.viewType === "chart" && !peersReadStoredFeature(VIEW_CHART_FEATURE)) {
     const previous = current?.kind === "view" && !current.deleted ? current.props?.chart : undefined;
@@ -617,10 +643,23 @@ export function documentRestoreRefusal(restored: BimElement, current: BimElement
   return null;
 }
 
+/**
+ * A column alignment is written only where the server can store it. Copies and
+ * undo aren't held back: an older page still draws the schedule, centered.
+ */
+function checkColumnAlign(next: ScheduleDefinitionV2 | null | undefined, stored: ScheduleDefinitionV2 | undefined, viewId: string): void {
+  if (!next || peerReads(SCHEDULES_COLUMN_ALIGN_FEATURE)) return;
+  const kept = new Map(stored?.columns.map((c) => [c.id, c.align]));
+  if (next.columns.some((c) => c.align !== undefined && kept.get(c.id) !== c.align)) {
+    fail("A column's alignment can't be saved yet: the model server, or another page open on this model, is an older version. Try again once it is updated.", [viewId]);
+  }
+}
+
 /** Every key the kernel doesn't name must be a view graphics row's record in force, saved as that row allows on this view. */
 function checkViewGraphicsPatch(viewType: ViewElement["viewType"], patch: Readonly<Record<string, unknown>> | undefined, viewId: string): void {
   checkGridHeadsPatch(patch?.gridHeads, viewId);
   if (patch?.cutFill !== undefined && !peerReads(VIEW_CUT_FILL_FEATURE)) fail(CUT_FILL_UNREAD, [viewId]);
+  if (patch?.embeddedBeyond !== undefined && !peerReads(VIEW_EMBEDDED_BEYOND_FEATURE)) fail(EMBEDDED_BEYOND_UNREAD, [viewId]);
   if (patch?.surfaceColors !== undefined && !peerReads(VIEW_SURFACE_COLORS_FEATURE)) fail(SURFACE_COLORS_UNREAD, [viewId]);
   for (const [key, value] of Object.entries(patch ?? {})) {
     if (KERNEL_VIEW_PROP_KEYS.has(key) || value === undefined) continue;
@@ -660,7 +699,7 @@ const documentRecord = z.discriminatedUnion("kind", [
     viewType: z.enum(["floor_plan", "ceiling_plan", "section", "elevation", "three_d", "schedule", "detail", "profile", "chart"]),
     cropMin: vec2,
     cropMax: vec2,
-    props: viewPropsPatchObject.extend({ detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), viewTemplateId: id.transform(asElementId), cropPolygon: z.array(vec2).min(3).max(200).readonly(), linkedElementIds: z.array(id.transform(asElementId)).max(500).readonly(), linkedSystemIds: z.array(id.transform(asElementId)).max(200).readonly(), lastReviewedRevision: z.number().int().min(0), atmosphere: viewAtmosphereSchema, flythrough: flythroughSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema, ...view3dPropsShape }).partial().optional(),
+    props: viewPropsPatchObject.extend({ level: z.string().min(1).max(40), markerLevelId: id, detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), viewTemplateId: id.transform(asElementId), cropPolygon: z.array(vec2).min(3).max(200).readonly(), linkedElementIds: z.array(id.transform(asElementId)).max(500).readonly(), linkedSystemIds: z.array(id.transform(asElementId)).max(200).readonly(), lastReviewedRevision: z.number().int().min(0), atmosphere: viewAtmosphereSchema, flythrough: flythroughSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema, ...view3dPropsShape }).partial().optional(),
   }),
   z.object({
     ...base,
@@ -669,7 +708,7 @@ const documentRecord = z.discriminatedUnion("kind", [
     description: z.string().max(400).optional(),
     viewTypes: z.array(z.enum(["floor_plan", "ceiling_plan", "section", "elevation", "three_d", "detail", "schedule", "profile", "chart"])).max(9).optional(),
     locks: z.array(z.enum(VIEW_TEMPLATE_LOCK_KEYS)).max(VIEW_TEMPLATE_LOCK_KEYS.length),
-    props: viewPropsPatchObject.extend({ detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), atmosphere: viewAtmosphereSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema }).partial(),
+    props: viewPropsPatchObject.extend({ level: z.string().min(1).max(40), markerLevelId: id, detailSource: detailSourceSchema, discipline: disciplineSchema, workingAngleDeg: z.number().finite().min(-45).max(45), viewBottomMm: z.number().finite().min(-30000).max(30000), viewTopMm: z.number().finite().min(-30000).max(60000), viewTopRef: z.enum(VIEW_TOP_REFS), browserGroup: z.string().trim().min(1).max(80), sortOrder: z.number().finite(), atmosphere: viewAtmosphereSchema, siteImagery: siteImagerySchema, gridHeads: gridHeadsSchema }).partial(),
     sourceLibraryId: z.string().min(1).max(200).optional(),
   }),
   z.object({
@@ -1216,7 +1255,7 @@ function fail(message: string, ids: readonly string[] = [], code: "invalid_value
   throw new KernelError(code, message, ids.map(asElementId));
 }
 
-function live<K extends "view" | "view_template" | "sheet" | "viewport" | "drawing_item">(reader: TrackedReader, elementId: string, kind: K, label: string): Extract<BimElement, { kind: K }> {
+function live<K extends "level" | "view" | "view_template" | "sheet" | "viewport" | "drawing_item">(reader: TrackedReader, elementId: string, kind: K, label: string): Extract<BimElement, { kind: K }> {
   const el = reader.find(asElementId(elementId));
   if (!el || ("deleted" in el && el.deleted)) refuseMissing(`${label} no longer exists. Someone may have removed it.`, [{ id: asElementId(elementId), kind }]);
   if (!isKind(el, kind)) fail(`${elementId} is a ${el.kind}, not a ${label.toLowerCase()}`, [elementId], "wrong_kind");
@@ -1247,8 +1286,22 @@ function replacedScheduleKinds(current: ViewProps | undefined, patch: z.infer<ty
 
 /** Patch fields replace; `discipline: null` clears the discipline (everything prints in ink). `diagramHints` merges into `diagram.hints`. */
 function mergeProps(current: ViewProps | undefined, patch: z.infer<typeof viewPropsPatch>): ViewProps {
-  const { gridHeads, discipline, workingAngleDeg, viewBottomMm, viewTopMm, viewTopRef, viewTemplateId, browserGroup, sortOrder, categoryOverrides, cropPolygon, hiddenElementIds, detailSource, linkedElementIds, linkedSystemIds, lastReviewedRevision, atmosphere, flythrough, walkGame, diagramHints, hiddenDrafting, hideDrafting, siteImagery, ...rest } = patch;
+  const { level, markerLevelId, gridHeads, discipline, workingAngleDeg, viewBottomMm, viewTopMm, viewTopRef, viewTemplateId, browserGroup, sortOrder, categoryOverrides, cropPolygon, hiddenElementIds, detailSource, linkedElementIds, linkedSystemIds, lastReviewedRevision, atmosphere, flythrough, walkGame, diagramHints, hiddenDrafting, hideDrafting, siteImagery, ...rest } = patch;
   let merged: ViewProps = { ...current, ...rest };
+  if (level !== undefined) {
+    const { level: _old, ...without } = merged;
+    merged = level === null ? without : { ...without, level };
+  }
+  // A saved elevation also matches levels at that height. Leaving it on a
+  // cleared filter would silently include the old storey when reassigning it.
+  if (level === null && patch.levelElevationMm === undefined) {
+    const { levelElevationMm: _old, ...without } = merged;
+    merged = without;
+  }
+  if (markerLevelId !== undefined) {
+    const { markerLevelId: _old, ...without } = merged;
+    merged = markerLevelId === null ? without : { ...without, markerLevelId };
+  }
   if (siteImagery !== undefined) {
     const { siteImagery: _oldImagery, ...withoutImagery } = merged;
     merged = siteImagery === null || !siteImagery.show
@@ -1533,6 +1586,14 @@ function checkProps(viewType: ViewElement["viewType"], props: ViewProps, viewId:
   ) {
     fail("Diagram schematic hints can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated.", [viewId]);
   }
+  if (
+    (props.diagram?.hints?.azimuth !== undefined ||
+      props.diagram?.hints?.showFloorDatums !== undefined ||
+      props.diagram?.hints?.showCeilingLevels !== undefined) &&
+    !peerReads(DIAGRAM_PIPING_HINTS_FEATURE)
+  ) {
+    fail("The viewing corner, floor marks and ceiling levels of a piping diagram can't be saved yet: the model server this model is open on is an older version. Try again once the server is updated.", [viewId]);
+  }
   if (props.showLineCodes !== undefined && !peerReads(VIEW_SCHEMATIC_DETAIL_FEATURE)) fail("Inline service code settings can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.", [viewId]);
   if (props.symbolScale !== undefined && !peerReads(VIEW_SYMBOL_SCALE_FEATURE)) fail("View symbol scale can't be saved yet: the model server this model is open on is an older version. Try again once it is updated.", [viewId]);
   refuseUngatedCallouts(viewId, props.hiddenDraftingCategories);
@@ -1711,7 +1772,8 @@ export function viewportFrameSize(model: ModelState, view: ViewElement, scale: n
 
 /** The view's window in its drawing frame: its crop box, or all of its content with crop off. */
 export function viewWindowIn(model: ModelState, view: ViewElement): Rect {
-  return viewWindow(view, effectiveCrop(model, view, viewContentItems(model, view)), model);
+  // A live diagram's size is what the model's own add-ons draw; without them its frame on a sheet would shrink to nothing.
+  return withDefaultModelStatePacks(model, () => viewWindow(view, effectiveCrop(model, view, viewContentItems(model, view)), model));
 }
 
 /** What a view draws as drawing items: its own, then (a live diagram) what the diagram draws from the model now. */
@@ -2099,6 +2161,9 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
       fail("A library detail source belongs to a placed detail, not a view template.", [command.viewTemplateId]);
     }
 
+    if ((command.type === "create_view_template" || command.type === "update_view_template") && (command.props?.markerLevelId !== undefined || command.props?.level === null)) {
+      fail("Set the marker level or clear the storey filter on the section or elevation itself.", [command.viewTemplateId]);
+    }
     switch (command.type) {
       case "create_view_template": {
         if (!peerReads(VIEW_TEMPLATES_FEATURE)) {
@@ -2144,8 +2209,9 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
             checkViewGraphicsPatch(vt, command.props, tpl.id);
           }
         }
-        if (command.name !== undefined) {
-          const clash = docs().viewTemplates.find((t) => t.id !== tpl.id && t.name.trim().toLowerCase() === command.name!.trim().toLowerCase());
+        const { name } = command;
+        if (name !== undefined) {
+          const clash = docs().viewTemplates.find((t) => t.id !== tpl.id && t.name.trim().toLowerCase() === name.trim().toLowerCase());
           if (clash) fail(`A view template named "${clash.name}" already exists. Pick another name.`, [clash.id], "already_exists");
         }
         const nextProps = command.props ? (mergeProps(tpl.props as ViewProps, command.props) as ViewTemplateProps) : tpl.props;
@@ -2201,9 +2267,11 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
       }
       case "create_view": {
         mustBeNew(model, command.viewId);
+        checkMarkerLevel(reader, command.viewType, command.props, command.viewId);
         checkFlythroughPatch(command.viewType, command.props?.flythrough, command.viewId);
         checkCategoryOverridesPatch(command.props, command.viewId);
         checkViewGraphicsPatch(command.viewType, command.props, command.viewId);
+        checkColumnAlign(command.props?.scheduleV2, undefined, command.viewId);
         checkDiagramKindPatch(command.props, command.viewId);
         if (command.props?.viewTemplateId) {
           const tpl = live(reader, command.props.viewTemplateId, "view_template", "The view template");
@@ -2248,6 +2316,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
         uniqueViewName(docs(), newName, null);
         refuseUngatedCallouts(command.newViewId, view.props?.hiddenDraftingCategories);
         checkGridHeadsPatch(view.props?.gridHeads, command.newViewId);
+        checkMarkerLevel(reader, view.viewType, { markerLevelId: view.props?.markerLevelId }, command.newViewId);
         checkFlythroughPatch(view.viewType, view.props?.flythrough, command.newViewId);
         const copy: ViewElement = { ...view, ...NEW_META, id: asElementId(command.newViewId), name: newName, props: withoutWorking(view.props) };
         write(copy);
@@ -2278,9 +2347,11 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
       }
       case "set_view_properties": {
         const view = live(reader, command.viewId, "view", "The view");
+        checkMarkerLevel(reader, view.viewType, command.props, view.id);
         checkFlythroughPatch(view.viewType, command.props.flythrough, view.id);
         checkCategoryOverridesPatch(command.props, view.id);
         checkViewGraphicsPatch(view.viewType, command.props, view.id);
+        checkColumnAlign(command.props.scheduleV2, view.props?.scheduleV2, view.id);
         checkDiagramKindPatch(command.props, view.id, view.props);
         if (command.props.diagramHints !== undefined && !view.props?.diagram && !command.props.diagram) {
           fail("Only live diagram views have diagram hints.", [view.id]);
@@ -2325,7 +2396,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
           cropMin = { x: 0, y: view.cropMin.y };
           cropMax = { x: round(distance(command.props.section.start, command.props.section.end)), y: view.cropMax.y };
         }
-        const level = props.level ?? view.partition?.level;
+        const level = command.props.level === null ? undefined : props.level ?? view.partition?.level;
         const cropped: ViewElement = { ...view, props, cropMin, cropMax, partition: documentPartition(level === PROJECT_DOCUMENT_LEVEL ? undefined : level, props.discipline) };
         const next = command.crop ? boxOnPlanCrop(cropped, authored) : cropped;
         write(next);
@@ -2333,6 +2404,7 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
           ...(detachingTemplateId && baseProps ? bakedTemplatePropKeys(view.props, baseProps, detachingTpl) : []),
           ...Object.keys(command.props).map((k) => (k === "diagramHints" ? "diagram" : k)),
           ...replacedScheduleKinds(view.props, command.props),
+          ...(baseProps?.levelElevationMm !== undefined && props.levelElevationMm === undefined ? ["levelElevationMm"] : []),
         ]);
         for (const key of writtenPropKeys) {
           authored.push({ elementId: view.id, field: F.prop(key), value: canonicalJson(propValue(props, key)) });
@@ -2943,6 +3015,10 @@ export function executeViewCommand(model: ModelState, command: ViewCommand): Exe
             return { ok: false, error: { code: "conflict", message: `${describe(current)} changed since your edit; undoing would overwrite that work.`, elementIds: [current.id] } };
           }
           const restored = entry.before ? restoreRecord(entry.before, current) : { ...current, deleted: true };
+          if (restored.kind === "view" && !restored.deleted && restored.props?.markerLevelId &&
+              (current.kind !== "view" || current.deleted || current.props?.markerLevelId !== restored.props.markerLevelId)) {
+            checkMarkerLevel(reader, restored.viewType, { markerLevelId: restored.props.markerLevelId }, restored.id);
+          }
           // Restoring a cleared or deleted tour is a new write. Unrelated
           // undo operations that leave an existing storyboard intact still work.
           if (restored.kind === "view" && !restored.deleted && restored.props?.flythrough) {
