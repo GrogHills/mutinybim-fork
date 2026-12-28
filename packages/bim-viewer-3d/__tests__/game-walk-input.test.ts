@@ -215,6 +215,23 @@ describe("looking with the arrow keys", () => {
     expect(walk.steering()).toEqual({ throttle: 1, steer: 1, brake: false });
   }));
 
+  it.each(["dialog", "grid", "listbox", "tree", "slider"])("leaves the arrow keys to a focused %s", role => walked(walk => {
+    const panel = document.body.appendChild(document.createElement("div"));
+    panel.setAttribute("role", role);
+    const button = panel.appendChild(document.createElement("button"));
+    try {
+      button.focus();
+      expect(button.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowRight", bubbles: true, cancelable: true }))).toBe(true);
+      run(walk, 0.2);
+      expect(walk.pose()!.yaw).toBeCloseTo(0);
+    } finally {
+      panel.remove();
+    }
+    expect(press("ArrowRight").defaultPrevented).toBe(true);
+    run(walk, 0.2);
+    expect(walk.pose()!.yaw).toBeLessThan(0);
+  }));
+
   it("leaves an arrow with Cmd held or in a field alone, and stops when the window loses focus", () => walked(walk => {
     const field = document.body.appendChild(document.createElement("input"));
     expect(press("ArrowLeft", "keydown", { metaKey: true }).defaultPrevented).toBe(false);

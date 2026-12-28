@@ -2930,7 +2930,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
       }
       // With Cmd down the Mac never says an arrow came up, so nothing may go on turning.
       if (e.key === 'Meta') walker?.releaseLook?.()
-      if (session && !e.metaKey && !e.ctrlKey && !e.altKey && !e.defaultPrevented && isNudgeKey(e.key)) {
+      if (session && !e.metaKey && !e.ctrlKey && !e.altKey && !e.defaultPrevented && isNudgeKey(e.key) && !arrowsBelongTo(e.target)) {
         const ids = tool !== 'select' ? [] : selection?.kind === 'group' ? selection.ids : selection?.kind === 'authored' ? [selection.element.id] : []
         const act = nudgeKeyAction(e, { walking: walker?.walking() ?? false, selected: ids.length > 0, nudging: nudgeKeys.current.has(e.code) })
         if (act === 'nudge') {
@@ -2939,7 +2939,7 @@ export function BuildingModelSurface({ projectId, projectName, projectNumber, us
           setToolHint(session.nudgeSelection(ids, e.key, e.shiftKey))
           return
         }
-        if (act && !arrowsBelongTo(e.target) && (act === 'hold' || walker?.lookKey?.(e.code, true))) {
+        if (act && (act === 'hold' || walker?.lookKey?.(e.code, true))) {
           e.preventDefault()
           return
         }

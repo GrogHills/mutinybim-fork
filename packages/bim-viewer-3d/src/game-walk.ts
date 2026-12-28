@@ -7,7 +7,7 @@ import { placeOfHit } from "./solid-batch";
 import type { HandHold } from "./walk-grip";
 import { clearAhead, findHold, findLeanBeyond, findLedge, GUARD_M, handhold, HOLD_DISTANCE_M, holds, ledgeHold, roomNear, roomOf, type Climbable, type Climber, type HandRange, type Hold, type Leans, type Ledge, type Standing } from "./walk-climb";
 import { KEY_TILT_RADPS, KEY_TURN_RADPS, WALK_SPEED_WHEEL_LOG_STEP } from "./walk";
-import { GAME_WALK_ACTIONS, isTyping, lookKeyOf, walkKeyOf, type LookKey, type WalkKey } from "./walk-keys";
+import { arrowsBelongTo, GAME_WALK_ACTIONS, isTyping, lookKeyOf, walkKeyOf, type LookKey, type WalkKey } from "./walk-keys";
 import { wheelMagnification, WheelSourceTracker, WHEEL_STREAM_GAP_MS } from "./wheel-zoom";
 import type { CameraModeClaim } from "./viewer";
 
@@ -1752,6 +1752,7 @@ export class GameWalkController {
         }
         const look = lookKeyOf(e.code);
         if (look) {
+          if (arrowsBelongTo(e.target)) return;
           e.preventDefault();
           this.heldLook.add(look);
           return;

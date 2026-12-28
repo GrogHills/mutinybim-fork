@@ -34,10 +34,7 @@ export function nudgeKeyAction(
   return !key.repeat || now.nudging ? 'nudge' : 'hold'
 }
 
-/** A focused control that has its own use for the arrow keys, or a dialog over the view. */
-export function arrowsBelongTo(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest('[role="slider"], [role="separator"], [role="listbox"], [role="combobox"], [role="tree"], [role="grid"], [role="menu"], [role="menubar"], [role="tablist"], [role="radiogroup"], [role="dialog"], [role="alertdialog"]') !== null
-}
+export { arrowsBelongTo } from '@permitzip/bim-viewer-3d/startup'
 
 /** The live hint while the walk holds. */
 export const WALKING_HINT = 'Walking: W A S D move, E and Q go up and down, drag or hold an arrow key to look around, right-button + scroll for speed. Esc stops.'
