@@ -9,6 +9,7 @@ interface PidStatus {
   readonly sharedTags: readonly string[];
   readonly linesNotInModel: readonly string[];
   readonly missingSymbols: readonly string[];
+  readonly sharedSymbols: readonly string[];
 }
 
 export default defineScript({

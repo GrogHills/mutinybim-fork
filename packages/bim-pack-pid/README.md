@@ -58,6 +58,9 @@ Places are millimetres on the paper, x to the right and y down.
 | `@VALVE-A` | Where that symbol sits now |
 | `@VALVE-A,45` or `120,@VALVE-A` | In line with that symbol, above, below or beside it |
 
+A name is a symbol's tag or its record's id. When several symbols share a tag, a line that names it isn't drawn and the
+P&ID says so: use the record's id instead.
+
 A line that names its symbols follows them. A line of plain points stays put. A signal
 that ends on a symbol's name stops at the symbol's edge.
 

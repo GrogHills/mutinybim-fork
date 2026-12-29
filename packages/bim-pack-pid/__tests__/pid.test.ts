@@ -20,7 +20,7 @@ describe("the example P&ID", () => {
   });
 
   it("matches the model it was placed from", () => {
-    expect(pidStatus(base.elements, PID)).toEqual({ pid: PID, notPlaced: [], notInModel: [], sharedTags: [], linesNotInModel: [], missingSymbols: [] });
+    expect(pidStatus(base.elements, PID)).toEqual({ pid: PID, notPlaced: [], notInModel: [], sharedTags: [], linesNotInModel: [], missingSymbols: [], sharedSymbols: [] });
   });
 
   it("prints tags, pipe sizes and normal positions the model holds now", () => {
@@ -91,6 +91,24 @@ describe("placing on a P&ID", () => {
   it("doesn't guess between two devices that share a tag", () => {
     const twin = run(base, { type: "set_parameters", id: device("V-EX2"), scope: "instance", values: {}, mark: "V-EX1" }, place(PID_RECORD.tag, "pid-ex-tag-v-ex1", { tag: "V-EX1", at: "240,150" }));
     expect(pidStatus(twin.elements, PID).sharedTags).toEqual(["V-EX1"]);
+  });
+
+  it("follows no symbol by a name that two of them share, says so, and still follows each by its record's id", () => {
+    // Both tags name their own device by id, so only the name a line follows is in doubt.
+    const twin = run(base, { type: "set_parameters", id: device("V-EX2"), scope: "instance", values: {}, mark: "V-EX1" });
+    const following = (path: string) => run(twin, place(PID_RECORD.line, "pid-ex-line-x", { path }));
+    // Only the added line starts at 10,10, so its other end says which symbol it followed.
+    const ends = (model: ModelState) => drawn(model).items.flatMap((item) => (item.kind === "drawing_item" && item.shape === "polyline" && item.points[0]?.x === 10 ? [item.points.at(-1)] : []));
+
+    const byMark = following("10,10 @V-EX1");
+    expect(pidStatus(byMark.elements, PID)).toMatchObject({ sharedTags: [], missingSymbols: [], sharedSymbols: ["V-EX1"] });
+    expect(ends(byMark)).toEqual([]);
+    expect(lettering(byMark).join(" ")).toContain("SEVERAL SYMBOLS SHARE THIS NAME, SO NO LINE OR NOTE FOLLOWS IT: V-EX1");
+
+    expect(ends(following("10,10 @pid-ex-tag-v-ex1"))).toEqual([{ x: 240, y: -150 }]);
+    expect(ends(following("10,10 @pid-ex-tag-v-ex2"))).toEqual([{ x: 240, y: -230 }]);
+    // The tag it was placed with is still its own.
+    expect(ends(following("10,10 @V-EX2"))).toEqual([{ x: 240, y: -230 }]);
   });
 });
 

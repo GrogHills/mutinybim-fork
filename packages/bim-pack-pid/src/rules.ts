@@ -10,6 +10,7 @@ const SAID: readonly (readonly [keyof Omit<PidStatus, "pid">, string])[] = [
   ["sharedTags", "tags that several devices in the model share"],
   ["linesNotInModel", "lines no pipe in the model carries"],
   ["missingSymbols", "symbols a line or note follows that aren't on it"],
+  ["sharedSymbols", "names a line or note follows that several symbols on it share"],
 ];
 const SHOWN = 8;
 const few = (names: readonly string[]): string => (names.length > SHOWN ? `${names.slice(0, SHOWN).join(", ")} and ${names.length - SHOWN} more` : names.join(", "));

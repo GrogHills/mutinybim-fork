@@ -24,7 +24,10 @@ export interface Pid {
   /** Construction stage id to the words that print beside work built in that stage. */
   readonly later: ReadonlyMap<string, string>;
   readonly quiet: boolean;
+  /** Where the one symbol of this name sits: a record's id, else a tag. Null when none has the name, or several do. */
   symbolAt(name: string): Vec2 | null;
+  /** Several symbols have this tag, so it can't say which one is meant. A record's id always can. */
+  isShared(name: string): boolean;
   isClosed(device: BimElement): boolean;
   /** The pipe pieces that carry a line number. */
   pipesOf(line: string): readonly RunSegment[];
@@ -75,8 +78,12 @@ export function readPid(els: Elements, name: string, pins: DiagramHints["pins"] 
     const pin = pins?.[record.id] ?? (device ? pins?.[device.id] : undefined);
     return { record, device, tag: device?.mark || fieldOf(record, "tag"), home, at: home && pin ? { x: home.x + pin.dx, y: home.y + pin.dy } : home };
   });
-  const byName = new Map<string, Vec2 | null>();
-  for (const t of tags) for (const n of [t.record.id, fieldOf(t.record, "tag"), t.tag]) if (n !== "" && !byName.has(n)) byName.set(n, t.at);
+  const byId = new Map<string, PlacedTag>(tags.map((t) => [t.record.id, t]));
+  const byTag = grouped(tags, (t) => [fieldOf(t.record, "tag"), t.tag]);
+  const symbolsNamed = (n: string): readonly PlacedTag[] => {
+    const own = byId.get(n);
+    return own ? [own] : (byTag.get(n) ?? []);
+  };
   let pipes: ReadonlyMap<string, readonly RunSegment[]> | null = null;
   return {
     name,
@@ -87,7 +94,11 @@ export function readPid(els: Elements, name: string, pins: DiagramHints["pins"] 
       return at > 0 ? [[pair.slice(0, at).trim(), pair.slice(at + 1).trim()] as const] : [];
     })),
     quiet: fieldOf(sheet, "missing") === "quiet",
-    symbolAt: (n) => byName.get(n) ?? null,
+    symbolAt(n) {
+      const [only, another] = symbolsNamed(n);
+      return only && !another ? only.at : null;
+    },
+    isShared: (n) => symbolsNamed(n).length > 1,
     isClosed: (device) => positionKeys.some((k) => /clos|^nc$/i.test(valueOf(device, k))),
     pipesOf(line) {
       pipes ??= grouped(elementsOfKind(els, "run_segment"), (s) => lineKeys.map((k) => valueOf(s, k)));
@@ -119,6 +130,8 @@ export interface PidStatus {
   readonly linesNotInModel: readonly string[];
   /** Symbols that a pipe or a note leans on and that aren't on the P&ID. */
   readonly missingSymbols: readonly string[];
+  /** Names that a pipe or a note leans on and that several symbols on the P&ID share, so it follows none of them. */
+  readonly sharedSymbols: readonly string[];
 }
 
 const sorted = (names: Iterable<string>): string[] => [...new Set(names)].sort();
@@ -138,7 +151,8 @@ export function pidStatus(els: Elements, name: string, pid: Pid = readPid(els, n
     notInModel: sorted(pid.tags.filter((t) => !t.device && !shared.includes(t)).map((t) => t.tag || t.record.id)),
     sharedTags: sorted(shared.map((t) => t.tag)),
     linesNotInModel: sorted(lines.map((r) => fieldOf(r, "line")).filter((line) => line !== "" && pid.pipesOf(line).length === 0)),
-    missingSymbols: sorted(leaning.filter((n) => pid.symbolAt(n) === null)),
+    missingSymbols: sorted(leaning.filter((n) => !pid.isShared(n) && pid.symbolAt(n) === null)),
+    sharedSymbols: sorted(leaning.filter((n) => pid.isShared(n))),
   };
 }
 
@@ -149,5 +163,6 @@ export function statusLines(status: PidStatus): string[] {
     ...line("IN THE MODEL FOR THIS P&ID, NOT PLACED YET", status.notPlaced),
     ...line("SEVERAL DEVICES SHARE THIS TAG", status.sharedTags),
     ...line("NO SYMBOL HERE FOR A LINE OR NOTE THAT FOLLOWS ONE", status.missingSymbols),
+    ...line("SEVERAL SYMBOLS SHARE THIS NAME, SO NO LINE OR NOTE FOLLOWS IT", status.sharedSymbols),
   ];
 }
