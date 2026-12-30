@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { jsonBytes } from "./json-bytes";
 import { scriptPullCommentSchema, type ScriptPullComment } from "./pull-requests";
-import { type SiteZoneFeature, SITE_ZONE_KINDS, MAX_SITE_ZONE_FEATURES, MAX_SITE_ZONE_VERTICES, MAX_BCF_TOPICS, bcfFindingInputsSchema, type BcfFindingInput, MAX_METRICS, type MetricSet, MAX_EDIT_BATCH_STEPS, mergeResolutionInputSchema, mergeIncludeIdsSchema, mergeIntoResolutionsInputSchema, mergeResolutionsInputSchema, MAX_ELEMENT_IDS_PER_EDIT, SHEET_SETS_NOT_BUILT, type BranchBase, type Changeset, type Command, type CommandContext, commandIssueMessage, commandSchema, isEditBatchCommand, isServerOnlyCommand, isSheetSetCommand, localRuleElementId, partTypeDefinitionSchema, type EditBatchCommand, type ParamValue, type PartTypeDefinition } from "@permitzip/bim-kernel";
+import { type SiteZoneFeature, SITE_ZONE_KINDS, MAX_SITE_ZONE_FEATURES, MAX_SITE_ZONE_VERTICES, MAX_BCF_TOPICS, bcfFindingInputsSchema, type BcfFindingInput, MAX_METRICS, type MetricSet, MAX_EDIT_BATCH_STEPS, mergeResolutionInputSchema, mergeIncludeIdsSchema, mergeIntoResolutionsInputSchema, mergeResolutionsInputSchema, MAX_ELEMENT_IDS_PER_EDIT, INSERT_LIBRARY_VIEW_NOT_BUILT, SHEET_SETS_NOT_BUILT, type BranchBase, type Changeset, type Command, type CommandContext, commandIssueMessage, commandSchema, isEditBatchCommand, isServerOnlyCommand, isSheetSetCommand, localRuleElementId, partTypeDefinitionSchema, type EditBatchCommand, type ParamValue, type PartTypeDefinition } from "@permitzip/bim-kernel";
 import { withPackSet, type PackSet } from "@permitzip/bim-kernel/packs";
 import { presentationRenderSchema, renderExportIssue, type PresentationRenderJob } from "./render-job";
 import { MAX_EXPORT_RECORD_EVIDENCE_IDS } from "@permitzip/bim-kernel/formats";
@@ -98,6 +98,15 @@ export function scriptSiteZoneCopy(z: ScriptSiteZone): ScriptSiteZone {
   };
 }
 
+/** Raster options for a saved sheet or view PNG export (`target: "png"`). */
+export type ScriptPngExportOptions = Omit<ScriptRenderRequest, "kind" | "targetId" | "label">;
+
+/** Extract the raster options of a `ScriptRenderRequest` for a paired saved PNG export. */
+export function pngExportOptionsOf(req: ScriptRenderRequest): ScriptPngExportOptions {
+  const { kind: _k, targetId: _t, label: _l, ...rest } = req;
+  return rest;
+}
+
 /** One 3D, CAD, or file export a script asks the host to run through `EXPORT_TARGET_POINT` (`ctx.export` / `documents.exportModel`). */
 export interface ScriptExportRequest {
   /** Registered export target id (for example `"glb"`, `"obj"`, `"stl"`, `"ifc"`, `"dwg"`, `"dxf"`, or `"<pack>.<name>"`). */
@@ -145,12 +154,16 @@ export interface ScriptExportRequest {
   readonly findings?: readonly BcfFindingInput[];
   /** The metric set a `metrics-json` file computes on the saved revision (`documents.exportModel` format `"metrics-json"`, `documents.metricsPackage`). */
   readonly metrics?: MetricSet;
+  /** Optional format-specific settings passed to `EXPORT_TARGET_POINT` writers (for example LandXML unit/surface flags or Radiance sky/grid settings). */
+  readonly options?: Readonly<Record<string, unknown>>;
   /**
    * A presentation render instead of a model file (`target` `"still"` or `"flythrough"`):
    * the host path traces the saved revision in a render job (`rendering.renderStill`,
    * `rendering.renderFlythrough`). Scope is the model or a saved 3D view.
    */
   readonly render?: PresentationRenderJob;
+  /** Raster options for a saved sheet or view PNG export (`target: "png"`). */
+  readonly image?: ScriptPngExportOptions;
 }
 
 /** At most this many reports per run. */
@@ -194,7 +207,7 @@ export function pdfExportIssue(requests: readonly Pick<ScriptExportRequest, "tar
       }
       if (new Set(ids).size !== ids.length) return "Choose each sheet only once in a PDF set.";
       total += ids.length;
-    } else if (target === "pdf" && scope.kind === "sheet") total++;
+    } else if (target === "pdf" && (scope.kind === "sheet" || scope.kind === "view")) total++;
   }
   return printLimitIssue(total)?.message ?? null;
 }
@@ -253,13 +266,15 @@ export interface ScriptBranchRebaseResolution {
 
 export type ScriptBranchMergeIntoResolution = ScriptBranchRebaseResolution | { readonly choose: "ours"; readonly elementIds: readonly string[] };
 
-/** A hosted branch lifecycle action requested by a script (`branches.create`, `branches.checkout`, `branches.proposeMerge`, `branches.rebaseFromMain`, `branches.close`). */
+/** A hosted branch lifecycle action requested by a script (`branches.create`, `branches.checkout`, `branches.proposeMerge`, `branches.approveMerge`, `branches.rebaseFromMain`, `branches.close`). */
 export type ScriptBranchAction =
   | ScriptPullComment
   /** `from` (#1339): the branch to start from (id or exact name), or "main"; absent: the thread's current branch (Main when on Main). */
   | { readonly action: "create"; readonly name: string; readonly fromRevision?: number; readonly from?: string }
   | { readonly action: "checkout"; readonly target: string }
   | { readonly action: "propose_merge"; readonly summary?: string }
+  /** #850: approval-gated hosted branch merge execution into Main or the branch's parent. Always requires explicit human approval and respects project merge policy. */
+  | { readonly action: "approve_merge"; readonly branch?: string; readonly proposalId?: string; readonly note?: string }
   | { readonly action: "rebase_from_main"; readonly summary?: string; readonly resolutions?: readonly ScriptBranchRebaseResolution[] }
   /** Close a branch (by id, composite `<model>~<id>` or exact name): it keeps its history and becomes read-only. Never a delete. */
   | { readonly action: "close"; readonly target: string; readonly reason?: string }
@@ -320,11 +335,8 @@ export const RENDER_DPI_LIMIT = 400;
 export const RENDER_MAX_LONG_EDGE_PX = 2400;
 export const RENDER_ONE_SIZE = "Give dpi or longEdgePx, not both: longEdgePx works the dpi out.";
 
-const renderRequestSchema = z
+const renderImageFieldsSchema = z
   .object({
-    kind: z.enum(["sheet", "view"]),
-    targetId: z.string().min(1).max(200),
-    label: z.string().trim().min(1).max(160),
     regionMm: z.object({ min: ptSchema, max: ptSchema }).strict().optional(),
     modelRegionMm: z.object({ min: pt3Schema, max: pt3Schema }).strict().optional(),
     aroundIds: z.array(z.string().min(1).max(200)).min(1).max(200).optional(),
@@ -341,6 +353,19 @@ const renderRequestSchema = z
     dpi: z.number().min(20).max(RENDER_DPI_LIMIT).optional(),
     maxPx: z.number().int().min(200).max(RENDER_MAX_LONG_EDGE_PX).optional(),
     longEdgePx: z.number().int().min(200).max(RENDER_MAX_LONG_EDGE_PX).optional(),
+  })
+  .strict();
+
+export const pngExportOptionsSchema = renderImageFieldsSchema.refine(
+  (r) => r.dpi === undefined || r.longEdgePx === undefined,
+  { message: RENDER_ONE_SIZE },
+);
+
+const renderRequestSchema = renderImageFieldsSchema
+  .extend({
+    kind: z.enum(["sheet", "view"]),
+    targetId: z.string().min(1).max(200),
+    label: z.string().trim().min(1).max(160),
   })
   .strict()
   .refine((r) => r.dpi === undefined || r.longEdgePx === undefined, { message: RENDER_ONE_SIZE });
@@ -363,6 +388,20 @@ export const WORK_SCHEDULE_SCOPE_ERROR = "include4d writes the construction stag
 export function acceptsWorkSchedule(target: string, scope: string, schema?: string): boolean {
   return target === "ifc" && scope === "model" && schema !== "IFC4";
 }
+
+const exportOptionPrimitiveSchema = z.union([
+  z.string().max(200),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+]);
+const exportOptionValueSchema = z.union([
+  exportOptionPrimitiveSchema,
+  z.array(exportOptionPrimitiveSchema).max(100),
+]);
+export const exportOptionsSchema = z
+  .record(z.string().min(1).max(80), exportOptionValueSchema)
+  .refine((obj) => Object.keys(obj).length <= 32, { message: "At most 32 format options are allowed per export request." });
 
 const exportRequestSchema = z
   .object({
@@ -406,7 +445,9 @@ const exportRequestSchema = z
     findings: bcfFindingInputsSchema.optional(),
     // Checked in full by metricSetProblem where the add-ons are in force; here only its outer shape and size.
     metrics: z.custom<MetricSet>((v) => metricSetShape.safeParse(v).success, "Give the metric set as { id, metrics: [{ id, read, ... }] }").optional(),
+    options: exportOptionsSchema.optional(),
     render: presentationRenderSchema.optional(),
+    image: pngExportOptionsSchema.optional(),
   })
   .strict()
   .refine((r) => r.schema === undefined || (r.target === "ifc" && (r.schema !== "IFC4" || r.scope.kind === "model")), {
@@ -417,6 +458,9 @@ const exportRequestSchema = z
   })
   .refine((r) => r.include4d !== true || acceptsWorkSchedule(r.target, r.scope.kind, r.schema), {
     message: WORK_SCHEDULE_SCOPE_ERROR, path: ["include4d"],
+  })
+  .refine((r) => r.image === undefined || (r.target === "png" && !r.render && (r.scope.kind === "sheet" || r.scope.kind === "view")), {
+    message: 'image options are for target "png" with a sheet or view scope only.', path: ["image"],
   });
 const exportsSchema = z.array(exportRequestSchema).max(MAX_SCRIPT_EXPORTS).superRefine((requests, ctx) => {
   const issue = pdfExportIssue(requests);
@@ -498,6 +542,27 @@ export const scriptBranchActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), name: branchLabelText, fromRevision: z.number().int().min(0).optional(), from: branchLabelText.optional() }).strict(),
   z.object({ action: z.literal("checkout"), target: branchLabelText }).strict(),
   z.object({ action: z.literal("propose_merge"), summary: branchSummaryText }).strict(),
+  z
+    .object({
+      action: z.literal("approve_merge"),
+      branch: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .refine((v) => !hasControlChars(v), "must not contain control characters")
+        .refine((v) => v.toLowerCase() !== "main", "Main can't be merged into Main; name a branch")
+        .optional(),
+      proposalId: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .refine((v) => !hasControlChars(v), "must not contain control characters")
+        .optional(),
+      note: branchSummaryText,
+    })
+    .strict(),
   z
     .object({
       action: z.literal("rebase_from_main"),
@@ -595,11 +660,17 @@ const NESTED = new Set(["batch_edits", "batch_documents", "batch_service_links"]
 
 /** Why a step can't be in a script's output, or null. */
 export function stepRefusal(step: { readonly type: string }): string | null {
-  if (isServerOnlyCommand(step)) return `"${step.type}" is a command only the model server makes (a merge or an import); a script can't produce it.`;
+  if (isServerOnlyCommand(step)) return `"${step.type}" is a command only the model server makes (a merge, an import or publishing a private note); a script can't produce it.`;
   if (NESTED.has(step.type)) return `"${step.type}" is a batch; a script's steps are single edits, and the kit makes the batches.`;
   // The kernel refuses every sheet set command until sets are model data, so the kit doesn't offer them.
   if (isSheetSetCommand(step)) return `${SHEET_SETS_NOT_BUILT}, so a script can't make one. Number the sheets in print order; a person picks the sheets when printing or issuing.`;
   return null;
+}
+
+/** Why the kit doesn't offer a command, or null: a script can't hold it, or it is planned and the kernel refuses it until it is built. */
+export function notOffered(step: { readonly type: string }): string | null {
+  if (step.type === "insert_library_view") return `${INSERT_LIBRARY_VIEW_NOT_BUILT}, so a script can't make one. Make a view with documents.detailView and draw the detail on it with documents.placeDetailAssembly.`;
+  return stepRefusal(step);
 }
 
 /** The kernel's bare `undo` a script's one-step undo batch lands as, or null for any other batch (#1335). */
