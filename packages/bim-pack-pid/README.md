@@ -69,7 +69,7 @@ that ends on a symbol's name stops at the symbol's edge.
 | Record | Fields |
 | --- | --- |
 | `pid.sheet` | `listed_by`, `position_from`, `line_from`: the values to read in place of the add-on's own, for a model that already has them (several with commas). `left_out`: tags left off on purpose. `later`: `stage-id=(FUTURE);…`, dashed with that note. `unit`: millimetres for one symbol unit (0.615). `missing`: `quiet` turns the notes off. `paper`: `width,height,margin`, which keeps a full-size sheet from shifting. |
-| `pid.tag` | `of`: the device's id. `tag`, `at`, `symbol`, `turn` (degrees), `label` (`x,y,start` from the symbol, then `mask`), `bubble` (an instrument's own place), `style` (`shared`, `panel`, `closed`, `bold`), `suffix`. |
+| `pid.tag` | `of`: the device's id. `tag`, `at` (one fixed point such as `80,150`), `symbol`, `turn` (degrees), `label` (`x,y,start` from the symbol, then `mask`), `bubble` (an instrument's own place), `style` (`shared`, `panel`, `closed`, `bold`), `suffix`. |
 | `pid.line` | `line`, `path`, `arrows` (`120,45/r`: r, l, u or d), `dots`, `label` (`{size} {line}`), `label_at` (`120,45/start`), `later`, `pen`. |
 | `pid.markup` | `form`: `text`, `signal`, `box`, `function`, `interlock` or `sheet_link`. `path`, `text` (rows split by `\|`), `text_at`, `style`, `of`. |
 

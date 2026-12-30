@@ -1,4 +1,4 @@
-import { asElementId, constructionStageIdOf, nominalSizeText, oneLineItemsExtent, type BimElement, type DiagramPieceRef, type ElementId, type OneLineItem, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
+import { asElementId, constructionStageIdOf, elementsOfKind, isLiveElement, nominalSizeText, oneLineItemsExtent, type BimElement, type DiagramPieceRef, type ElementId, type OneLineItem, type UnitSystem, type Vec2 } from "@permitzip/bim-kernel";
 import type { DiagramGraphDef, DiagramLayoutRow, DiagramNode } from "@permitzip/bim-pack/runtime";
 import { PID_KIND, PID_RECORD } from "./ids";
 import { PidPen, type Align, type Direction } from "./pen";
@@ -80,7 +80,7 @@ function drawMarkup(pen: PidPen, pid: Pid, els: Elements, record: BimElement): v
   const path = pointsOf(pid, record, "path");
   const [first, second] = path;
   const about = fieldOf(record, "of") === "" ? undefined : els[fieldOf(record, "of")];
-  const mark = about?.kind === "part" ? about.mark : NOT_IN_MODEL;
+  const mark = isLiveElement(about) && about.kind === "part" ? about.mark : NOT_IN_MODEL;
   const text = fieldOf(record, "text").replace(/\{tag\}/g, mark);
   const align: Align = style.has("end") ? "end" : style.has("middle") ? "middle" : "start";
   if (form === "signal" && path.length > 1) {
@@ -106,7 +106,7 @@ function drawMarkup(pen: PidPen, pid: Pid, els: Elements, record: BimElement): v
   if (form === "sheet_link" && first) {
     const left = style.has("left");
     pen.shape(first, left ? [[0, 0], [10, 11], [58, 11], [58, -11], [10, -11]] : [[0, 11], [48, 11], [58, 0], [48, -11], [0, -11]]);
-    const number = about?.kind === "sheet" ? about.number : fieldOf(record, "of") === "" ? text : "NO SHEET";
+    const number = isLiveElement(about) && about.kind === "sheet" ? about.number : fieldOf(record, "of") === "" ? text : "NO SHEET";
     pen.text({ x: first.x + (left ? 32 : 26) * pen.unit, y: first.y - 3.6 * pen.unit }, number, TEXT.normal, "middle", { bold: true });
   }
   if (form === "text" || form === "box") {
@@ -185,7 +185,7 @@ function symbolOf(els: Elements, tag: PlacedTag): PidSymbol {
   const chosen = fieldOf(tag.record, "symbol");
   if (isPidSymbol(chosen)) return chosen;
   const type = tag.device ? els[tag.device.typeId] : undefined;
-  return (type?.kind === "part_type" ? symbolFor(type.definition.familyName) : null) ?? "device";
+  return (isLiveElement(type) && type.kind === "part_type" ? symbolFor(type.definition.familyName) : null) ?? "device";
 }
 
 function drawTag(pen: PidPen, pid: Pid, els: Elements, tag: PlacedTag): void {
@@ -234,11 +234,19 @@ export const PID_GRAPH: DiagramGraphDef = {
   build(els, hints) {
     const pid = readPid(els, hints.systemScope ?? "", hints.pins);
     const others = [PID_RECORD.sheet, PID_RECORD.line, PID_RECORD.markup].flatMap((kind) => recordsOn(els, kind, pid.name));
+    // An edit can make an unlisted part or pipe join this diagram. The status
+    // also follows sheet numbers through their views and viewports.
+    const reads = new Set(others.map((record) => record.id));
+    for (const tag of pid.tags) {
+      reads.add(tag.record.id);
+      if (tag.device) reads.add(tag.device.typeId);
+    }
+    for (const el of elementsOfKind(els, "part", "run_segment", "view", "viewport", "sheet")) reads.add(el.id);
     return {
       // A tag with no device answers to its own record, so it can still be moved.
       roots: [...pid.tags.map((t) => diagramNode(t.record, t.device?.id ?? t.record.id, t.tag)), ...others.map((r) => diagramNode(r, null, fieldOf(r, "line") || r.id))],
       warnings: [],
-      reads: [...others.map((r) => r.id), ...pid.tags.flatMap((t) => (t.device ? [t.record.id, t.device.id] : [t.record.id]))],
+      reads: [...reads].sort(),
     };
   },
 };

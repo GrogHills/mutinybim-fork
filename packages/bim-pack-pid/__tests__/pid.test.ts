@@ -23,6 +23,14 @@ describe("the example P&ID", () => {
     expect(pidStatus(base.elements, PID)).toEqual({ pid: PID, notPlaced: [], notInModel: [], sharedTags: [], linesNotInModel: [], missingSymbols: [], sharedSymbols: [] });
   });
 
+  it("reports the pipe, type and sheet dependencies of the live drawing in id order", () => {
+    const valve = base.elements[device("V-EX1")];
+    if (valve?.kind !== "part") throw new Error("Missing valve");
+    const reads = drawn(base).reads;
+    expect(reads).toEqual([...new Set(reads)].sort());
+    expect(reads).toEqual(expect.arrayContaining([valve.id, valve.typeId, "pid-ex-run1-s1", PID_SHOWCASE.viewId, "pid-ex-viewport", PID_SHOWCASE.sheetId]));
+  });
+
   it("prints tags, pipe sizes and normal positions the model holds now", () => {
     expect(lettering(base)).toEqual(expect.arrayContaining(["P-EX1", "V-EX1", "V-EX3 NC", '4" RW-EX1']));
     const changed = run(base, { type: "set_parameters", id: device("V-EX1"), scope: "instance", values: {}, mark: "V-EX9" }, set("V-EX9".replace("9", "3"), { [PID_VALUE.normalPosition]: "Open" }));
@@ -74,6 +82,9 @@ describe("placing on a P&ID", () => {
   const base = skid();
   it.each([
     [place(PID_RECORD.tag, "t-x", { at: "12;40" }), /at takes places in millimetres/],
+    [place(PID_RECORD.tag, "t-x", { of: device("V-EX1") }), /give the symbol a fixed point/],
+    [place(PID_RECORD.tag, "t-x", { at: "@V-EX1" }), /one fixed point/],
+    [place(PID_RECORD.tag, "t-x", { at: "1,2 3,4" }), /one fixed point/],
     [place(PID_RECORD.tag, "t-x", { colour: "red" }), /has no "colour"/],
     [place(PID_RECORD.markup, "m-x", { form: "cloud" }), /form is one of/],
     [place(PID_RECORD.line, "l-x", { path: "10,10 20,20/sideways" }), /"20,20\/sideways" is not one/],
@@ -86,6 +97,20 @@ describe("placing on a P&ID", () => {
     const model = run(base, place(PID_RECORD.line, "pid-ex-line-x", { line: PID_SHOWCASE.line.header, path: "10,10 @NOWHERE" }));
     expect(pidStatus(model.elements, PID).missingSymbols).toEqual(["NOWHERE"]);
     expect(lettering(model).join(" ")).toContain("FOLLOWS ONE: NOWHERE");
+  });
+
+  it("does not count a soft-deleted device as a match or a duplicate", () => {
+    const twin = run(base, { type: "set_parameters", id: device("V-EX2"), scope: "instance", values: {}, mark: "V-EX1" });
+    const id = device("V-EX2"), valve = twin.elements[id];
+    if (valve?.kind !== "part") throw new Error("Missing second valve");
+    const elements = { ...twin.elements, [id]: { ...valve, deleted: true as const } };
+    expect(pidStatus(elements, PID).notInModel).toEqual(["V-EX2"]);
+    expect(pidStatus(elements, PID).sharedSymbols).toEqual([]);
+  });
+
+  it("reports an instrument bubble tied to an unknown symbol", () => {
+    const model = run(base, place(PID_RECORD.tag, "pid-ex-tag-fe-ex1", { of: device("FE-EX1"), at: "470,150", bubble: "@NOWHERE" }));
+    expect(pidStatus(model.elements, PID).missingSymbols).toEqual(["NOWHERE"]);
   });
 
   it("doesn't guess between two devices that share a tag", () => {

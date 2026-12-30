@@ -46,7 +46,12 @@ describe("a tool server that lists bim-pack-pid", () => {
     process.env[OPT_IN_ADDONS_ENV] = "bim-pack-pid";
     models = startInMemoryModelServer({ seededModelsOnly: true });
     const options: CliOptions = parseArgs(["--approve", "auto"]) as CliOptions;
-    cli = await startCli(options, process.cwd(), undefined, { server: models, where: "a test model server" }, {
+    // Build the opt-in script runner during setup so the first request only runs the example.
+    let ready: Promise<{ readonly ok: boolean }> | undefined;
+    cli = await startCli(options, process.cwd(), (host) => {
+      ready = host.runner(undefined).availability();
+      return [];
+    }, { server: models, where: "a test model server" }, {
       serveStdio: async (make) => {
         const mcp = make();
         const [near, far] = InMemoryTransport.createLinkedPair();
@@ -54,6 +59,7 @@ describe("a tool server that lists bim-pack-pid", () => {
         return mcp;
       },
     });
+    expect(await ready).toEqual({ ok: true });
     await models.seed(createShowcaseDemoModel(MODEL, { optIn: [addOnPack] }));
   }, 120_000);
 
@@ -65,9 +71,14 @@ describe("a tool server that lists bim-pack-pid", () => {
   });
 
   const call = async (name: string, args: Record<string, unknown>) => {
-    const text = ANSWER.parse(await client.callTool({ name, arguments: args })).content[0]?.text ?? "";
-    if (!text.trimStart().startsWith("{")) throw new Error(text);
-    return BODY.parse(JSON.parse(text));
+    // A slow apply or branch check returns pending. Repeat exactly the same
+    // request to join the existing run, retaining the test's time limit.
+    for (;;) {
+      const text = ANSWER.parse(await client.callTool({ name, arguments: args })).content[0]?.text ?? "";
+      if (!text.trimStart().startsWith("{")) throw new Error(text);
+      const body = BODY.parse(JSON.parse(text));
+      if (body.status !== "pending") return body;
+    }
   };
 
   it("puts the example P&ID in the Showcase only when it is chosen", async () => {

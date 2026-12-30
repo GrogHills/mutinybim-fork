@@ -1,4 +1,4 @@
-import { elementsOfKind, type BimElement, type PartInstance, type RunSegment, type Vec2 } from "@permitzip/bim-kernel";
+import { elementsOfKind, isLiveElement, type BimElement, type PartInstance, type RunSegment, type Vec2 } from "@permitzip/bim-kernel";
 import type { DiagramHints } from "@permitzip/bim-kernel";
 import { PID_KIND, PID_RECORD, PID_VALUE } from "./ids";
 import { namesIn, placeAt } from "./points";
@@ -51,7 +51,7 @@ function grouped<T>(items: readonly T[], keysOf: (item: T) => readonly string[])
 
 const PARTS_BY_MARK = new WeakMap<Elements, ReadonlyMap<string, readonly PartInstance[]>>();
 function partsByMark(els: Elements): ReadonlyMap<string, readonly PartInstance[]> {
-  const known = PARTS_BY_MARK.get(els) ?? grouped(elementsOfKind(els, "part"), (p) => [p.mark]);
+  const known = PARTS_BY_MARK.get(els) ?? grouped(elementsOfKind(els, "part").filter(isLiveElement), (p) => [p.mark]);
   PARTS_BY_MARK.set(els, known);
   return known;
 }
@@ -61,7 +61,7 @@ function deviceOf(els: Elements, record: BimElement): PartInstance | null {
   const of = fieldOf(record, "of");
   if (of !== "") {
     const el = els[of];
-    return el?.kind === "part" ? el : null;
+    return isLiveElement(el) && el.kind === "part" ? el : null;
   }
   const marked = partsByMark(els).get(fieldOf(record, "tag")) ?? [];
   return marked.length === 1 ? (marked[0] ?? null) : null;
@@ -101,7 +101,7 @@ export function readPid(els: Elements, name: string, pins: DiagramHints["pins"] 
     isShared: (n) => symbolsNamed(n).length > 1,
     isClosed: (device) => positionKeys.some((k) => /clos|^nc$/i.test(valueOf(device, k))),
     pipesOf(line) {
-      pipes ??= grouped(elementsOfKind(els, "run_segment"), (s) => lineKeys.map((k) => valueOf(s, k)));
+      pipes ??= grouped(elementsOfKind(els, "run_segment").filter(isLiveElement), (s) => lineKeys.map((k) => valueOf(s, k)));
       return pipes.get(line) ?? [];
     },
   };
@@ -109,11 +109,12 @@ export function readPid(els: Elements, name: string, pins: DiagramHints["pins"] 
 
 /** The names a device may use for this P&ID: the P&ID's own, and the number its sheet has now, so a renumbered sheet keeps its devices. */
 function namesOf(els: Elements, name: string): ReadonlySet<string> {
-  const views = new Set(elementsOfKind(els, "view").filter((v) => v.props?.diagram?.kind === PID_KIND && v.props.diagram.hints?.systemScope === name).map((v) => v.id));
+  const views = new Set(elementsOfKind(els, "view").filter((v) => isLiveElement(v) && v.props?.diagram?.kind === PID_KIND && v.props.diagram.hints?.systemScope === name).map((v) => v.id));
   const names = new Set([name]);
   for (const vp of elementsOfKind(els, "viewport")) {
+    if (!isLiveElement(vp)) continue;
     const sheet = views.has(vp.viewId) ? els[vp.sheetId] : undefined;
-    if (sheet?.kind === "sheet") names.add(sheet.number);
+    if (isLiveElement(sheet) && sheet.kind === "sheet") names.add(sheet.number);
   }
   return names;
 }
@@ -145,9 +146,10 @@ export function pidStatus(els: Elements, name: string, pid: Pid = readPid(els, n
   const shared = pid.tags.filter((t) => !t.device && fieldOf(t.record, "of") === "" && (partsByMark(els).get(t.tag)?.length ?? 0) > 1);
   const lines = recordsOn(els, PID_RECORD.line, name);
   const leaning = [...lines, ...recordsOn(els, PID_RECORD.markup, name)].flatMap((r) => ["path", "arrows", "dots", "label_at", "text_at"].flatMap((f) => namesIn(fieldOf(r, f))));
+  for (const tag of pid.tags) leaning.push(...namesIn(fieldOf(tag.record, "bubble")));
   return {
     pid: name,
-    notPlaced: sorted(elementsOfKind(els, "part").filter((p) => listedBy.some((k) => names.has(valueOf(p, k))) && !placed.has(p.id) && !leftOut.has(p.mark) && !shared.some((t) => t.tag === p.mark)).map((p) => p.mark || p.id)),
+    notPlaced: sorted(elementsOfKind(els, "part").filter(isLiveElement).filter((p) => listedBy.some((k) => names.has(valueOf(p, k))) && !placed.has(p.id) && !leftOut.has(p.mark) && !shared.some((t) => t.tag === p.mark)).map((p) => p.mark || p.id)),
     notInModel: sorted(pid.tags.filter((t) => !t.device && !shared.includes(t)).map((t) => t.tag || t.record.id)),
     sharedTags: sorted(shared.map((t) => t.tag)),
     linesNotInModel: sorted(lines.map((r) => fieldOf(r, "line")).filter((line) => line !== "" && pid.pipesOf(line).length === 0)),

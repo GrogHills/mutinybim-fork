@@ -1,4 +1,4 @@
-import { recordsOfKinds } from "@permitzip/bim-kernel";
+import { isLiveElement, recordsOfKinds } from "@permitzip/bim-kernel";
 import type { PackReadDef, PackRefusal } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
 import { PID_RECORD, PID_STATUS_READ, SHOWCASE_READ } from "./ids";
@@ -22,7 +22,7 @@ export const PID_READS: readonly PackReadDef[] = [
       // A device this script didn't bring looks exactly like one that isn't in the model.
       const absent = KINDS_NEEDED.filter((kind) => scope?.holdsAll(kind) !== true);
       if (absent.length > 0) return { refused: `${PID_STATUS_READ} needs every record of these kinds. Add them to the script's reads: kinds: [${absent.map((k) => `"${k}"`).join(", ")}].` };
-      const names = parsed.data.pid ? [parsed.data.pid] : [...new Set(recordsOfKinds(model.elements, Object.values(PID_RECORD)).map((r) => fieldOf(r, "diagram")))].sort();
+      const names = parsed.data.pid ? [parsed.data.pid] : [...new Set(recordsOfKinds(model.elements, Object.values(PID_RECORD)).filter(isLiveElement).map((r) => fieldOf(r, "diagram")))].sort();
       return { pids: names.map((name) => pidStatus(model.elements, name)) };
     },
   },

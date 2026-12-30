@@ -1,4 +1,4 @@
-import { asElementId, draftElements, finish, guard, recordsOfKinds, refuse, TrackedReader, type BimElement, type ElementId, type ParamValue } from "@permitzip/bim-kernel";
+import { asElementId, draftElements, finish, guard, isLiveElement, recordsOfKinds, refuse, TrackedReader, type BimElement, type ElementId, type ParamValue } from "@permitzip/bim-kernel";
 import type { ElementKindItem, PackCommandDef } from "@permitzip/bim-pack/runtime";
 import { z } from "zod";
 import { PID_RECORD, PLACE_ON_PID, type PidRecordKind } from "./ids";
@@ -41,11 +41,12 @@ export const fieldOf = (record: BimElement | undefined, name: string): string =>
 
 /** A P&ID's records of one kind, in id order. */
 export function recordsOn(els: Elements, kind: PidRecordKind, diagram: string): BimElement[] {
-  return recordsOfKinds(els, [kind]).filter((el) => fieldOf(el, "diagram") === diagram).sort((a, b) => (a.id < b.id ? -1 : 1));
+  return recordsOfKinds(els, [kind]).filter((el) => isLiveElement(el) && fieldOf(el, "diagram") === diagram).sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
 function fieldProblem(name: string, value: string): string | null {
   const options = PLACES[name];
+  if (name === "at" && (!value.trim() || value.includes("@") || /\s/.test(value.trim()))) return "at takes one fixed point in millimetres on the paper, like 120,45.";
   if (options === undefined || value === "") return null;
   return placesProblem(name, value, options);
 }
@@ -60,7 +61,7 @@ export const PID_KIND_ROWS: readonly ElementKindItem[] = KINDS.map((kind) => ({
   ...(kind === PID_RECORD.tag ? { describes: (el: BimElement) => [fieldOf(el, "of")].filter((of) => of !== "") } : {}),
   validateValues: (_el: BimElement, incoming: Readonly<Record<string, ParamValue | null>>) => {
     for (const [key, value] of Object.entries(incoming)) {
-      const problem = value === null || !key.startsWith(PREFIX) ? null : fieldProblem(key.slice(PREFIX.length), String(value));
+      const problem = key.startsWith(PREFIX) ? fieldProblem(key.slice(PREFIX.length), String(value ?? "")) : null;
       if (problem) return problem;
     }
     return null;
@@ -98,6 +99,7 @@ export const PLACE_COMMAND: PackCommandDef = {
           const problem = fieldProblem(name, value);
           if (problem) refuse("invalid_value", `${record.id}: ${problem}`, [recordId]);
         }
+        if (record.kind === PID_RECORD.tag && record.values.at === undefined) refuse("invalid_value", `${record.id}: give the symbol a fixed point in at, like 120,45.`, [recordId]);
         const form = record.values.form ?? "";
         if (record.kind === PID_RECORD.markup && !MARKUP_FORMS.some((f) => f === form)) refuse("invalid_value", `${record.id}: form is one of ${MARKUP_FORMS.join(", ")}.`, [recordId]);
         const values = Object.fromEntries(Object.entries({ diagram, ...record.values }).map(([name, value]) => [PREFIX + name, value]));
